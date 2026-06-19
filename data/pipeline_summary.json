@@ -1,0 +1,38 @@
+{
+  "dataset": {
+    "n_rows": 40500,
+    "n_features": 13,
+    "viral_rate": 0.25,
+    "date_range": "2017-11-14 to 2018-06-13",
+    "n_categories": 12,
+    "n_channels": 5214
+  },
+  "models": {
+    "Logistic Regression": {
+      "auc": 0.6056,
+      "ap": 0.3478,
+      "cv_mean": 0.6056,
+      "cv_std": 0.0111
+    },
+    "Random Forest": {
+      "auc": 0.7557,
+      "ap": 0.528,
+      "cv_mean": 0.7538,
+      "cv_std": 0.008
+    },
+    "XGBoost": {
+      "auc": 0.7711,
+      "ap": 0.5441,
+      "cv_mean": 0.7697,
+      "cv_std": 0.0072
+    }
+  },
+  "top_features": [
+    "channel_avg_views",
+    "category_encoded",
+    "channel_trending_count",
+    "tag_count",
+    "channel_avg_engagement"
+  ],
+  "model_path": "/home/claude/youtube_engagement/models/xgboost_viral.json"
+}

@@ -1,0 +1,31 @@
+# YouTube Trending Video — Engagement Analysis & Viral Prediction
+# Python 3.10+
+
+# ── Core data science ─────────────────────────────────────────────────────
+numpy>=1.26.0
+pandas>=2.0.0
+scipy>=1.11.0
+statsmodels>=0.14.0
+
+# ── Machine learning ──────────────────────────────────────────────────────
+scikit-learn>=1.4.0
+xgboost>=2.0.0
+shap>=0.45.0
+
+# ── Visualization ─────────────────────────────────────────────────────────
+matplotlib>=3.8.0
+seaborn>=0.13.0
+
+# ── API serving ───────────────────────────────────────────────────────────
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+
+# ── Testing ───────────────────────────────────────────────────────────────
+pytest>=8.0.0
+pytest-cov>=4.1.0
+
+# ── Notebooks ─────────────────────────────────────────────────────────────
+jupyter>=1.0.0
+ipykernel>=6.29.0
+nbformat>=5.9.0
