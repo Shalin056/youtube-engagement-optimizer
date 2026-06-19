@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.env
+*.egg-info/
+dist/
+build/
+
+# Data (optional — YouTube CSV is likely large)
+# data/*.csv   ← uncomment if you don't want raw data tracked
+
+# Outputs (optional — PNGs can bloat repo)
+# outputs/     ← uncomment if you'd rather regenerate
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Models (if large)
+# models/*.pkl
+# models/*.json
