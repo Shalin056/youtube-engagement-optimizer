@@ -29,3 +29,6 @@ pytest-cov>=4.1.0
 jupyter>=1.0.0
 ipykernel>=6.29.0
 nbformat>=5.9.0
+
+# ── Tableau extract builder ────────────────────────────────────────────────
+tableauhyperapi>=0.0.19000

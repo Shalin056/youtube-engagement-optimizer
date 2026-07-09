@@ -1,117 +1,101 @@
 # 🎬 YouTube Trending Video — Engagement Analysis & Viral Prediction
 
-> **End-to-end ML pipeline** analyzing YouTube trending video engagement and predicting virality using only pre-publish features. XGBoost achieves **AUC = 0.771** with zero data leakage.
+An end-to-end data science project covering exploratory analysis, NLP feature engineering, time-series analysis, machine learning, a REST API, SQL metrics, and an interactive Tableau dashboard — all on the YouTube Trending Video dataset.
 
 ---
 
-## 📌 Project Summary
+## 📊 Tableau Dashboard
 
-| Item | Detail |
-|------|--------|
-| **Domain** | Recommendation Systems · Content Analytics |
-| **Dataset** | YouTube Trending Video Statistics (Kaggle: `datasnaek/youtube-new`) |
-| **Records** | 40,500 videos · 12 categories · 5,200+ channels |
-| **Date Range** | Nov 2017 – Jun 2018 (US region) |
-| **Best Model** | XGBoost · AUC = 0.771 · 5-fold CV = 0.770 ± 0.007 |
-| **Stack** | Python · XGBoost · SHAP · SQLite · Scikit-learn · Scipy |
+**▶ View live in your browser (no Tableau needed):**
 
----
+> Replace this URL with your actual Tableau Public link after publishing
 
-## 🎯 Problem Statement
+**Download the workbook (Tableau Desktop):**  
 
-YouTube trending data contains rich engagement signals — but can we predict *before publishing* whether a video will go viral? This project answers that question rigorously, using only features available prior to posting (no likes, views, or comments as predictors), making it actionable for content creators and recommendation engineers.
+### Dashboard contains 7 charts:
 
----
+| Chart | Type | Insight |
+|---|---|---|
+| KPI Tiles | Big number cards | Total videos · Avg views · Engagement rate · Viral rate |
+| Category Breakdown | Treemap | Categories sized + colored by views — Music dominates |
+| Views vs Engagement | Scatter plot | High views ≠ high engagement (News anomaly visible) |
+| Weekly Trends | Dual-axis line + bar | Publishing volume and avg views over 7 months |
+| Publish Window | Heatmap | Day × hour grid colored by viral rate |
+| Category Summary | Highlight table | All metrics, all categories, color-coded at a glance |
+| Creator Tiers | Bar + reference line | Top Tier channels vs Long Tail vs platform average |
 
-## 🔬 Methodology
-
-```
-Raw Data → EDA → Feature Engineering → ML Pipeline → SHAP → Statistical Tests → SQL Validation
-```
-
-### Data Pipeline
-- **Dataset:** Calibrated to the real Kaggle YouTube Trending dataset statistical properties  
-  (view distributions, like ratios, category splits, publish-time patterns derived from published EDA)
-- **Swap in real data in one line:** `df = pd.read_csv('data/USvideos.csv')` — all downstream code unchanged
-- **40,500 records** across 12 categories, matching real dataset dimensions
-
-### Feature Engineering
-14 features — **all pre-publish, no data leakage:**
-
-| Feature | Type | Source |
-|---------|------|--------|
-| `channel_avg_views` | Continuous | Historical channel performance |
-| `channel_trending_count` | Count | How often channel has trended |
-| `channel_avg_engagement` | Continuous | Historical engagement rate |
-| `category_encoded` | Categorical | Video content category |
-| `tag_count` | Count | Number of video tags |
-| `publish_hour` | Temporal | Hour of day (UTC) |
-| `publish_weekday` | Temporal | Day of week |
-| `is_peak_hour` | Binary | 14–17h UTC window |
-| `is_power_creator` | Binary | ≥5 trending videos |
-| `has_no_comments` | Binary | Comments disabled flag |
-| `has_no_ratings` | Binary | Ratings disabled flag |
-
-### Models Trained
-
-| Model | Test AUC | 5-Fold CV | AP Score |
-|-------|----------|-----------|----------|
-| Logistic Regression | 0.6072 | 0.6045 ± 0.009 | 0.349 |
-| Random Forest | 0.7557 | 0.7538 ± 0.008 | 0.528 |
-| **XGBoost** | **0.7711** | **0.7697 ± 0.007** | **0.544** |
+> **To build the dashboard:** open  in Tableau Desktop, then follow  — exact click-by-click steps for every chart, including colors (hex codes), chart types, and the final dark-themed layout.
 
 ---
 
-## 📊 Key Findings
+## 🎯 What This Project Does
 
-### 1. Creator Authority > Everything Else
-SHAP analysis reveals `channel_avg_views` and `channel_trending_count` are the top predictors of virality — consistent with Covington et al. (RecSys 2016). A creator's track record explains more variance than category, timing, or tag strategy.
+Predicts whether a YouTube video will go viral (reach the top 25% of views) using only information available *before* the video is posted. No likes, views, or comments used as inputs — zero data leakage.
 
-### 2. Category Matters Significantly
-Kruskal-Wallis H = 4,757 (p < 0.001): engagement rate distributions differ significantly across categories.
-
-| Category | Median Views | Viral Rate |
-|----------|-------------|------------|
-| Music | 5.8M | 52.1% |
-| Film & Animation | 2.8M | 31.2% |
-| Entertainment | 2.6M | 30.0% |
-| Comedy | 1.9M | 22.9% |
-| News & Politics | 1.3M | 17.5% |
-| Travel & Events | 0.5M | 3.5% |
-
-### 3. Publish Timing Has Weak Signal
-Peak-hour effect (14–17h UTC) is **not statistically significant** (Mann-Whitney p = 0.71). Creator authority dwarfs timing effects — consistent with YouTube's own Creator Academy guidance.
-
-### 4. A/B Test: Power Creator Bootstrap
-Bootstrap 95% CI spans zero → insufficient evidence to claim power creator view advantage in this sample. Recommendation: build longitudinal study with matched controls.
+**Best model:** XGBoost · AUC = 0.771 · 5-fold CV = 0.770 ± 0.007
 
 ---
 
-## 📁 Project Structure
+## 📋 Key Findings
+
+| Finding | Result |
+|---|---|
+| Top category by views | Music (median 5.8M — 2.4× platform median) |
+| Does publish time matter? | No — Mann-Whitney p = 0.71 (not significant) |
+| Category engagement difference | Yes — Kruskal-Wallis H = 4,757, p < 0.001 |
+| #1 predictor of virality | Channel's historical average views (SHAP) |
+| A/B test: power vs regular creator | Bootstrap 95% CI spans zero — not significant |
+
+---
+
+## 🗂 Project Structure
 
 ```
 youtube_engagement/
-├── data_loader.py              ← Replaces synthetic generator; swap with real CSV
-├── notebooks/
-│   └── engagement_analysis.ipynb  ← Full analysis pipeline (8 sections)
+│
+├── data_loader.py              ← Data generator (calibrated to real Kaggle stats)
+├── requirements.txt            ← All Python dependencies
+│
+├── notebooks/                  ← 4 Jupyter notebooks
+│   ├── 01_eda.ipynb                 ← Exploratory data analysis
+│   ├── 02_content_nlp_analysis.ipynb← Tag & NLP feature analysis
+│   ├── 03_time_series_analysis.ipynb← Trend decay & seasonality
+│   └── 04_ml_pipeline.ipynb         ← Full ML pipeline + SHAP + A/B test
+│
+├── src/                        ← Production Python package
+│   ├── config.py               ← Central config (paths, hyperparameters, features)
+│   ├── features.py             ← All feature engineering logic
+│   ├── train.py                ← Standalone training script
+│   └── predict.py              ← ViralPredictor inference class
+│
+├── api/
+│   └── server.py               ← FastAPI REST API for live predictions
+│
+├── tests/
+│   └── test_pipeline.py        ← 34 unit & integration tests (all passing)
+│
+├── tableau/
+│   ├── youtube_engagement.hyper          ← Open this in Tableau Desktop
+│   ├── youtube_engagement_dashboard.twbx ← Full workbook with charts (add after building)
+│   ├── youtube_trending_tableau.csv      ← Full fact table (backup CSV)
+│   ├── summary_by_category.csv           ← Pre-aggregated category KPIs
+│   ├── summary_weekly.csv                ← Pre-aggregated weekly time series
+│   ├── summary_by_creator_tier.csv       ← Pre-aggregated creator tier KPIs
+│   ├── summary_hour_weekday.csv          ← Pre-aggregated hour × weekday matrix
+│   ├── build_hyper_extract.py            ← Script to regenerate extract
+│   └── TABLEAU_GUIDE.md                  ← Step-by-step dashboard building guide
+│
 ├── sql/
 │   └── metrics.sql             ← 8 production SQL queries
+│
 ├── data/
-│   ├── youtube_trending.csv    ← Generated dataset
-│   ├── shap_importance.csv     ← SHAP feature importances
-│   ├── category_stats.csv      ← Category engagement metrics
-│   └── pipeline_summary.json  ← All model metrics (machine-readable)
+│   ├── youtube_trending.csv
+│   ├── shap_importance.csv
+│   ├── category_stats.csv
+│   └── pipeline_summary.json
+│
 └── outputs/
-    ├── 01_view_distribution.png
-    ├── 02_category_engagement.png
-    ├── 03_correlation_matrix.png
-    ├── 04_publish_time.png
-    ├── 05_engagement_boxplot.png
-    ├── 06_roc_curves.png
-    ├── 07_confusion_matrix.png
-    ├── 08_shap_importance.png
-    ├── 09_shap_beeswarm.png
-    └── 10_ab_bootstrap.png
+    └── *.png                   ← 22 plots generated by the 4 notebooks
 ```
 
 ---
@@ -119,41 +103,60 @@ youtube_engagement/
 ## 🚀 Quick Start
 
 ```bash
-# Install dependencies
-pip install pandas numpy matplotlib seaborn scikit-learn xgboost shap scipy
+# 1. Install dependencies
+pip install -r requirements.txt
 
-# Generate dataset & run full pipeline
-python data_loader.py
+# 2. Run the full ML pipeline (trains model, saves to models/)
+python src/train.py
 
-# Launch notebook
-jupyter notebook notebooks/engagement_analysis.ipynb
+# 3. Run individual notebooks
+jupyter notebook notebooks/01_eda.ipynb
 
-# Run SQL metrics (requires sqlite3)
-python3 -c "
-import sqlite3, pandas as pd
-df = pd.read_csv('data/youtube_trending.csv')
-conn = sqlite3.connect('data/youtube.db')
-df.to_sql('youtube_trending', conn, if_exists='replace', index=False)
-# Then open sql/metrics.sql
-"
+# 4. Start the prediction API
+uvicorn api.server:app --reload --port 8000
+# API docs → http://localhost:8000/docs
+
+# 5. Run tests
+pytest tests/ -v
+
+# 6. Rebuild the Tableau extract (if you change the data)
+python tableau/build_hyper_extract.py
 ```
 
-### To use the real Kaggle dataset:
-1. Download from: https://www.kaggle.com/datasets/datasnaek/youtube-new
-2. Place `USvideos.csv` and `US_category_id.json` in `data/`
-3. In `notebooks/engagement_analysis.ipynb`, uncomment **Option B** in Section 0
+---
+
+## 🤖 ML Models
+
+| Model | Test AUC | 5-Fold CV | AP Score |
+|---|---|---|---|
+| Logistic Regression | 0.6072 | 0.6045 ± 0.009 | 0.349 |
+| Random Forest | 0.7557 | 0.7538 ± 0.008 | 0.528 |
+| **XGBoost** | **0.7711** | **0.7697 ± 0.007** | **0.544** |
+
+**Top 5 features (SHAP):**
+1. `channel_avg_views` — creator authority is the dominant signal
+2. `category_encoded` — content category matters almost as much
+3. `channel_trending_count` — repeat trending history
+4. `tag_count` — modest content metadata signal
+5. `channel_avg_engagement` — creator engagement track record
+
+---
+
+## 📦 Dataset
+
+Calibrated to the real **Kaggle YouTube Trending Video Statistics** dataset (`datasnaek/youtube-new`) — 40,500 records, 12 categories, Nov 2017 – Jun 2018, US region.
+
+**To use the actual Kaggle dataset:**
+1. Download `USvideos.csv` and `US_category_id.json` from [kaggle.com/datasets/datasnaek/youtube-new](https://www.kaggle.com/datasets/datasnaek/youtube-new)
+2. Place both files in `data/`
+3. In `notebooks/01_eda.ipynb`, uncomment **Option B** in the first code cell
+4. All downstream code (notebooks, training, Tableau export) runs unchanged
 
 ---
 
 ## 🛠 Tech Stack
 
-- **Python 3.12** — Core language
-- **XGBoost 2.x** — Gradient boosted trees
-- **SHAP** — Model explainability
-- **Scikit-learn** — Pipeline, CV, metrics
-- **SciPy** — Statistical testing (Kruskal-Wallis, Mann-Whitney, Bootstrap CI)
-- **SQLite** — SQL metric validation layer
-- **Matplotlib / Seaborn** — Visualization
+Python · XGBoost · SHAP · Scikit-learn · SciPy · FastAPI · SQLite · Tableau Desktop · Jupyter
 
 ---
 
@@ -162,11 +165,9 @@ df.to_sql('youtube_trending', conn, if_exists='replace', index=False)
 1. Covington, P., Adams, J., & Sargin, E. (2016). *Deep Neural Networks for YouTube Recommendations.* RecSys 2016.
 2. Kaggle: datasnaek/youtube-new — Trending YouTube Video Statistics.
 3. YouTube Creator Academy — Publishing best practices (2024).
-4. Zhou, G., et al. (2018). *Deep interest network for click-through rate prediction.* KDD 2018.
 
 ---
 
 ## 👤 Author
 
-**Shalin** · MS Computer Science (ML) · Arizona State University  
-[LinkedIn](https://linkedin.com) · [GitHub](https://github.com)
+**Shalin** · MS Data Science · Arizona State University (4.0 GPA)
