@@ -66,20 +66,11 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     df["has_no_comments"] = df.get("comments_disabled", pd.Series(False, index=df.index)).astype(int)
     df["has_no_ratings"]  = df.get("ratings_disabled",  pd.Series(False, index=df.index)).astype(int)
 
-    # ── Channel-level authority features ─────────────────────────────
-    # Channel-level aggregates — only compute if not already present (e.g. loading pre-saved CSV)
-    if "channel_trending_count" not in df.columns:
-        channel_agg = df.groupby("channel_title").agg(
-            channel_trending_count=("channel_title", "count"),
-            channel_avg_views=("views", "mean"),
-            channel_avg_engagement=("engagement_rate", "mean"),
-        ).reset_index()
-        df = df.merge(channel_agg, on="channel_title", how="left")
-
-    from src.config import POWER_CREATOR_MIN_VIDEOS
-    df["is_power_creator"] = (
-        df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS
-    ).astype(int)
+    # NOTE: channel-level authority features (channel_avg_views, channel_avg_engagement,
+    # channel_trending_count, is_power_creator) are intentionally NOT computed here.
+    # They must be derived only from training-set rows (see compute_channel_stats /
+    # apply_channel_stats below) — computing them on the full dataset before a
+    # train/test split would leak each row's own views into its own features.
 
     # ── Category encoding ─────────────────────────────────────────────
     le = LabelEncoder()
@@ -96,11 +87,61 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     return df, le
 
 
+def compute_channel_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute per-channel authority stats (avg views, avg engagement, trending
+    count) from the given rows ONLY.
+
+    Call this on the TRAINING split alone, never on the full dataset — a
+    channel's stats must not be built from the same row(s) whose target
+    they'll be used to predict, or the row's own `views` leaks straight
+    into its own feature (channel_avg_views == views for a channel that
+    appears only once, which is leakage of the target itself).
+    """
+    return df.groupby("channel_title").agg(
+        channel_trending_count=("channel_title", "count"),
+        channel_avg_views=("views", "mean"),
+        channel_avg_engagement=("engagement_rate", "mean"),
+    ).reset_index()
+
+
+def apply_channel_stats(df: pd.DataFrame, channel_stats: pd.DataFrame) -> pd.DataFrame:
+    """
+    Merge previously-computed channel stats onto df (e.g. apply train-set
+    stats to both the train and test splits). Channels not present in
+    `channel_stats` (unseen at fit time) fall back to the global average
+    across known channels, with a trending_count of 1 (never-seen creator).
+    """
+    from src.config import POWER_CREATOR_MIN_VIDEOS
+
+    df = df.copy()
+    df = df.merge(channel_stats, on="channel_title", how="left")
+
+    fallback_views      = channel_stats["channel_avg_views"].mean()
+    fallback_engagement = channel_stats["channel_avg_engagement"].mean()
+
+    df["channel_trending_count"] = df["channel_trending_count"].fillna(1)
+    df["channel_avg_views"]      = df["channel_avg_views"].fillna(fallback_views)
+    df["channel_avg_engagement"] = df["channel_avg_engagement"].fillna(fallback_engagement)
+
+    df["is_power_creator"] = (
+        df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS
+    ).astype(int)
+
+    return df
+
+
 def build_nlp_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Extract NLP-derived features from tag data.
-    These supplement the core features with text signals.
-    (In production: would also use video title + description)
+    Build tag-derived proxy features standing in for real NLP signal.
+
+    IMPORTANT: this dataset has no raw tag strings, titles, or descriptions
+    (only `tag_count`), so these are NOT text-mined features — they are
+    synthetic proxies deterministically derived from `tag_count` plus fixed
+    random noise, meant to illustrate where real NLP features (tag text
+    diversity, brand-name detection, title sentiment, etc.) would plug into
+    the pipeline if raw text were available. Treat their SHAP/importance
+    values accordingly — they encode little real signal beyond tag_count.
     """
     df = df.copy()
 

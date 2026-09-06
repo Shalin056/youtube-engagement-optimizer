@@ -32,18 +32,31 @@ def raw_df():
 
 @pytest.fixture(scope="session")
 def engineered_df(raw_df):
-    """Fixture: engineered feature set."""
-    from src.features import engineer_features, add_target
+    """
+    Fixture: engineered feature set, including channel stats.
+
+    For these structural/range checks (not a leakage test), channel stats are
+    computed and applied over the whole small fixture dataset — equivalent to
+    treating it as a single "training set". The dedicated leakage test below
+    exercises compute_channel_stats/apply_channel_stats across a real split.
+    """
+    from src.features import engineer_features, add_target, compute_channel_stats, apply_channel_stats
     df, le = engineer_features(raw_df)
+    stats = compute_channel_stats(df)
+    df = apply_channel_stats(df, stats)
     df = add_target(df)
     return df, le
 
 
 @pytest.fixture(scope="session")
 def trained_model():
-    """Train and return a model (uses small data for speed)."""
+    """Train and return a model (uses small data for speed), following the
+    same leak-free split -> channel-stats order as src/train.py."""
     from data_loader import generate_dataset
-    from src.features import engineer_features, add_target, get_feature_matrix
+    from src.features import (
+        engineer_features, add_target, get_feature_matrix,
+        compute_channel_stats, apply_channel_stats,
+    )
     from src.config import PRE_PUBLISH_FEATURES, XGBOOST_PARAMS
     import xgboost as xgb
     from sklearn.model_selection import train_test_split
@@ -52,9 +65,13 @@ def trained_model():
     df, le = engineer_features(df)
     df = add_target(df)
 
-    X = get_feature_matrix(df, PRE_PUBLISH_FEATURES)
-    y = df["viral"]
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+    df_train, df_test = train_test_split(df, test_size=0.2, random_state=42, stratify=df["viral"])
+    stats = compute_channel_stats(df_train)
+    df_train = apply_channel_stats(df_train, stats)
+    df_test  = apply_channel_stats(df_test,  stats)
+
+    X_train, y_train = get_feature_matrix(df_train, PRE_PUBLISH_FEATURES), df_train["viral"]
+    X_test,  y_test  = get_feature_matrix(df_test,  PRE_PUBLISH_FEATURES), df_test["viral"]
 
     model = xgb.XGBClassifier(**XGBOOST_PARAMS)
     model.fit(X_train, y_train)
@@ -191,12 +208,18 @@ class TestModelTraining:
         assert (proba <= 1).all()
 
     def test_auc_above_baseline(self, trained_model):
-        """AUC should be meaningfully above random (0.5)."""
+        """AUC should be meaningfully above random (0.5).
+
+        Threshold is intentionally modest (0.55, not 0.65+): once channel
+        stats are computed leak-free from the training split only, the
+        genuine signal in this dataset is real but far weaker than the
+        pre-fix, leaky AUC (~0.77) implied. See README methodology note.
+        """
         from sklearn.metrics import roc_auc_score
         model, le, X_test, y_test = trained_model
         proba = model.predict_proba(X_test)[:, 1]
         auc = roc_auc_score(y_test, proba)
-        assert auc > 0.65, f"AUC {auc:.4f} is too close to random baseline"
+        assert auc > 0.55, f"AUC {auc:.4f} is too close to random baseline"
 
     def test_feature_count_matches(self, trained_model):
         """Model must have been trained on exactly PRE_PUBLISH_FEATURES."""
@@ -218,6 +241,59 @@ class TestModelTraining:
         from src.config import PRE_PUBLISH_FEATURES, POST_PUBLISH_FEATURES
         leaky = set(PRE_PUBLISH_FEATURES) & set(POST_PUBLISH_FEATURES)
         assert len(leaky) == 0, f"Data leakage: {leaky} in both feature sets"
+
+    def test_channel_stats_no_self_leakage(self):
+        """
+        Regression test for the original leakage bug: a channel's
+        channel_avg_views must come only from OTHER rows used to fit the
+        stats, never from the row's own `views` value.
+
+        Previously, channel-level aggregates were computed over the whole
+        dataset before any split, so a channel appearing once had
+        channel_avg_views == its own views (100% leakage of the label-
+        determining variable). compute_channel_stats/apply_channel_stats
+        must keep held-out rows from influencing their own feature.
+        """
+        from src.features import compute_channel_stats, apply_channel_stats
+
+        df = pd.DataFrame({
+            "channel_title":   ["A", "A", "B"],
+            "views":           [1_000_000, 3_000_000, 500_000],
+            "engagement_rate": [0.05, 0.04, 0.03],
+        })
+        train = df.iloc[[0, 2]]   # channel A's first video + channel B
+        held_out = df.iloc[[1]]  # channel A's second video, NOT in train
+
+        stats = compute_channel_stats(train)
+        held_out_applied = apply_channel_stats(held_out, stats)
+
+        assert held_out_applied["channel_avg_views"].iloc[0] == 1_000_000, (
+            "channel_avg_views for the held-out row must come from the "
+            "training row only (1,000,000), not include its own views (3,000,000)"
+        )
+
+    def test_unseen_channel_gets_global_fallback(self):
+        """
+        A channel absent from the training split (e.g. it only appears in
+        the test split) must fall back to the training-set global average,
+        not leak any information derived from its own row.
+        """
+        from data_loader import generate_dataset
+        from src.features import engineer_features, compute_channel_stats, apply_channel_stats
+
+        df = generate_dataset(n_rows=3000, seed=7)
+        df, _ = engineer_features(df)
+
+        test_only_channel = df["channel_title"].iloc[0]
+        train_df = df[df["channel_title"] != test_only_channel]
+        test_df  = df[df["channel_title"] == test_only_channel].copy()
+
+        stats = compute_channel_stats(train_df)
+        test_df = apply_channel_stats(test_df, stats)
+
+        expected_fallback = stats["channel_avg_views"].mean()
+        assert np.isclose(test_df["channel_avg_views"].iloc[0], expected_fallback)
+        assert not np.isclose(test_df["channel_avg_views"].iloc[0], test_df["views"].iloc[0])
 
 
 # ─────────────────────────────────────────────────────────────────────────────

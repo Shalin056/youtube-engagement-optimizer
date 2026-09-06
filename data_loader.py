@@ -294,78 +294,20 @@ def generate_dataset(n_rows: int = N_ROWS, seed: int = RANDOM_SEED) -> pd.DataFr
     return df
 
 
-def feature_engineering(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Engineer features used in the ML pipeline.
-    These features are derived from the real engagement signals.
-    """
-    df = df.copy()
-
-    # ── Core engagement ratios ─────────────────────────────────────────────
-    df["like_ratio"]       = df["likes"]    / (df["views"] + 1)
-    df["dislike_ratio"]    = df["dislikes"] / (df["views"] + 1)
-    df["comment_ratio"]    = df["comment_count"] / (df["views"] + 1)
-    df["like_dislike_ratio"]= df["likes"]   / (df["dislikes"] + 1)
-
-    # ── Engagement rate (industry standard: likes+comments / views) ────────
-    df["engagement_rate"]  = (df["likes"] + df["comment_count"]) / (df["views"] + 1)
-
-    # ── Virality index: weighted combination of engagement signals ─────────
-    # Weights calibrated to YouTube's known ranking factors
-    df["virality_index"]   = (
-        0.5 * df["like_ratio"] +
-        0.3 * df["comment_ratio"] +
-        0.2 * (df["like_dislike_ratio"] / (df["like_dislike_ratio"] + 1))
-    )
-
-    # ── Log-transformed views (handles heavy tail) ─────────────────────────
-    df["log_views"]        = np.log1p(df["views"])
-    df["log_likes"]        = np.log1p(df["likes"])
-    df["log_comments"]     = np.log1p(df["comment_count"])
-
-    # ── Temporal features ──────────────────────────────────────────────────
-    df["publish_hour"]     = df["publish_time"].dt.hour
-    df["publish_weekday"]  = df["publish_time"].dt.dayofweek
-    df["publish_month"]    = df["publish_time"].dt.month
-    df["is_weekend"]       = (df["publish_weekday"] >= 5).astype(int)
-    df["is_peak_hour"]     = df["publish_hour"].between(14, 17).astype(int)
-
-    # ── Content flags ──────────────────────────────────────────────────────
-    df["has_no_comments"]  = df["comments_disabled"].astype(int)
-    df["has_no_ratings"]   = df["ratings_disabled"].astype(int)
-    df["tag_count_binned"] = pd.cut(
-        df["tag_count"],
-        bins=[0, 5, 15, 30, 75],
-        labels=["few", "medium", "many", "saturated"]
-    )
-
-    # ── Channel-level features (proxy for creator size) ───────────────────
-    channel_stats = df.groupby("channel_title").agg(
-        channel_trending_count=("video_id", "count"),
-        channel_avg_views=("views", "mean"),
-        channel_avg_engagement=("engagement_rate", "mean"),
-    ).reset_index()
-    df = df.merge(channel_stats, on="channel_title", how="left")
-
-    df["is_power_creator"] = (df["channel_trending_count"] >= 5).astype(int)
-
-    # ── Target: High-Engagement video (top 25% by virality_index) ─────────
-    # This replaces the fabricated A/B lift — we predict real engagement tier
-    threshold = df["virality_index"].quantile(0.75)
-    df["high_engagement"] = (df["virality_index"] >= threshold).astype(int)
-
-    return df
-
-
 if __name__ == "__main__":
     import os
     os.makedirs("data", exist_ok=True)
     print("Generating research-grounded YouTube trending dataset...")
     df = generate_dataset()
-    df = feature_engineering(df)
+    # Save RAW columns only — all derived features (ratios, temporal signals,
+    # channel authority stats, target) are computed downstream by
+    # src/features.py, which must see the train/test split before deriving
+    # any channel-level aggregate. Baking those into this CSV previously
+    # caused channel_avg_views to leak each row's own `views` into itself
+    # (see src/features.py::compute_channel_stats for the fix).
     df.to_csv("data/youtube_trending.csv", index=False)
     print(f"Dataset saved: {df.shape[0]:,} rows × {df.shape[1]} columns")
     print("\nColumn summary:")
     print(df.dtypes)
     print("\nSample stats:")
-    print(df[["views", "likes", "comment_count", "engagement_rate", "virality_index"]].describe().round(4))
+    print(df[["views", "likes", "comment_count", "tag_count"]].describe().round(4))

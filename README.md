@@ -10,7 +10,7 @@ An end-to-end data science project covering exploratory analysis, NLP feature en
 
 > Replace this URL with your actual Tableau Public link after publishing
 
-**Download the workbook (Tableau Desktop):**  
+**Download the workbook (Tableau Desktop):** [`tableau/youtube_engagement_dashboard.twb`](tableau/youtube_engagement_dashboard.twb) — open it alongside [`tableau/youtube_engagement.hyper`](tableau/youtube_engagement.hyper) as the data source.
 
 ### Dashboard contains 7 charts:
 
@@ -30,9 +30,18 @@ An end-to-end data science project covering exploratory analysis, NLP feature en
 
 ## 🎯 What This Project Does
 
-Predicts whether a YouTube video will go viral (reach the top 25% of views) using only information available *before* the video is posted. No likes, views, or comments used as inputs — zero data leakage.
+Predicts whether a YouTube video will go viral (reach the top 25% of views) using only information available *before* the video is posted. No likes, views, or comments used as inputs — zero data leakage from post-publish engagement signals.
 
-**Best model:** XGBoost · AUC = 0.771 · 5-fold CV = 0.770 ± 0.007
+**Best model:** XGBoost · AUC = 0.622 · 5-fold CV = 0.617 ± 0.006
+
+> **Methodology note:** an earlier version of this pipeline computed channel-authority
+> features (`channel_avg_views`, `channel_avg_engagement`) over the *entire* dataset
+> before splitting into train/test. Because most channels appear only once or twice,
+> that meant a video's own view count leaked into its own "channel average" feature —
+> inflating the reported AUC to 0.771. The pipeline now derives channel stats from the
+> training split only (see `compute_channel_stats`/`apply_channel_stats` in
+> [`src/features.py`](src/features.py)) and applies them to the test split and every CV
+> fold independently. 0.622 is the honest, leak-free number.
 
 ---
 
@@ -43,7 +52,7 @@ Predicts whether a YouTube video will go viral (reach the top 25% of views) usin
 | Top category by views | Music (median 5.8M — 2.4× platform median) |
 | Does publish time matter? | No — Mann-Whitney p = 0.71 (not significant) |
 | Category engagement difference | Yes — Kruskal-Wallis H = 4,757, p < 0.001 |
-| #1 predictor of virality | Channel's historical average views (SHAP) |
+| #1 predictor of virality | Channel's historical average views (SHAP) — still the top signal after removing leakage, though with far less weight than the earlier inflated result implied |
 | A/B test: power vs regular creator | Bootstrap 95% CI spans zero — not significant |
 
 ---
@@ -76,7 +85,7 @@ youtube_engagement/
 │
 ├── tableau/
 │   ├── youtube_engagement.hyper          ← Open this in Tableau Desktop
-│   ├── youtube_engagement_dashboard.twbx ← Full workbook with charts (add after building)
+│   ├── youtube_engagement_dashboard.twb  ← Full workbook with charts
 │   ├── youtube_trending_tableau.csv      ← Full fact table (backup CSV)
 │   ├── summary_by_category.csv           ← Pre-aggregated category KPIs
 │   ├── summary_weekly.csv                ← Pre-aggregated weekly time series
@@ -127,18 +136,22 @@ python tableau/build_hyper_extract.py
 
 ## 🤖 ML Models
 
+Logistic Regression is trained on standardized features (fit on the training split
+only); Random Forest and XGBoost are tree-based and scale-invariant, so they use the
+raw feature matrix.
+
 | Model | Test AUC | 5-Fold CV | AP Score |
 |---|---|---|---|
-| Logistic Regression | 0.6072 | 0.6045 ± 0.009 | 0.349 |
-| Random Forest | 0.7557 | 0.7538 ± 0.008 | 0.528 |
-| **XGBoost** | **0.7711** | **0.7697 ± 0.007** | **0.544** |
+| Logistic Regression | 0.5184 | 0.5254 ± 0.005 | 0.259 |
+| Random Forest | 0.6141 | 0.6117 ± 0.010 | 0.332 |
+| **XGBoost** | **0.6223** | **0.6172 ± 0.006** | **0.329** |
 
 **Top 5 features (SHAP):**
-1. `channel_avg_views` — creator authority is the dominant signal
+1. `channel_avg_views` — creator authority remains the top signal even leak-free
 2. `category_encoded` — content category matters almost as much
 3. `channel_trending_count` — repeat trending history
 4. `tag_count` — modest content metadata signal
-5. `channel_avg_engagement` — creator engagement track record
+5. `is_power_creator` — 5+ prior trending videos
 
 ---
 

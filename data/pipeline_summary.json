@@ -9,22 +9,22 @@
   },
   "models": {
     "Logistic Regression": {
-      "auc": 0.6056,
-      "ap": 0.3478,
-      "cv_mean": 0.6056,
-      "cv_std": 0.0111
+      "auc": 0.5184,
+      "ap": 0.2585,
+      "cv_mean": 0.5254,
+      "cv_std": 0.0049
     },
     "Random Forest": {
-      "auc": 0.7557,
-      "ap": 0.528,
-      "cv_mean": 0.7538,
-      "cv_std": 0.008
+      "auc": 0.6141,
+      "ap": 0.3315,
+      "cv_mean": 0.6117,
+      "cv_std": 0.01
     },
     "XGBoost": {
-      "auc": 0.7711,
-      "ap": 0.5441,
-      "cv_mean": 0.7697,
-      "cv_std": 0.0072
+      "auc": 0.6223,
+      "ap": 0.3294,
+      "cv_mean": 0.6172,
+      "cv_std": 0.0055
     }
   },
   "top_features": [
@@ -32,7 +32,7 @@
     "category_encoded",
     "channel_trending_count",
     "tag_count",
-    "channel_avg_engagement"
+    "is_power_creator"
   ],
-  "model_path": "/home/claude/youtube_engagement/models/xgboost_viral.json"
+  "model_path": "C:\\Users\\shali\\Documents\\shalin\\google\\youtube_engagement\\models\\xgboost_viral.json"
 }

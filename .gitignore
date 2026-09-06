@@ -15,6 +15,9 @@ build/
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
+# Tableau Hyper engine debug logs
+hyperd.log
+
 # Models (if large)
 # models/*.pkl
 # models/*.json
