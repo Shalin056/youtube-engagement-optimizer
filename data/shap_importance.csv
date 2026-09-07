@@ -1,4 +1,4 @@
-feature,shap_importance
+feature,importance
 channel_avg_views,0.8269496
 category_encoded,0.59018815
 channel_trending_count,0.31975695

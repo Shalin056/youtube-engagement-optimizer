@@ -34,5 +34,16 @@
     "tag_count",
     "is_power_creator"
   ],
-  "model_path": "C:\\Users\\shali\\Documents\\shalin\\google\\youtube_engagement\\models\\xgboost_viral.json"
+  "ab_test": {
+    "obs_diff_views": 99404,
+    "ci_lo": -1531832,
+    "ci_hi": 1738770,
+    "statistically_significant": false
+  },
+  "business": {
+    "threshold": 0.5,
+    "precision": 0.3811,
+    "recall": 0.2825,
+    "view_lift_factor": 11.1
+  }
 }
