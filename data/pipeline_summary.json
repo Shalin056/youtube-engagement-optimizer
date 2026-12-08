@@ -1,49 +1,94 @@
 {
   "dataset": {
-    "n_rows": 40500,
-    "n_features": 13,
-    "viral_rate": 0.25,
-    "date_range": "2017-11-14 to 2018-06-13",
-    "n_categories": 12,
-    "n_channels": 5214
+    "source": "kaggle",
+    "n_rows": 6351,
+    "n_features": 12,
+    "date_range": "2006-07-23 to 2018-06-14",
+    "n_categories": 16,
+    "n_channels": 2198
+  },
+  "split": {
+    "method": "time-based (earliest 80% train, latest 20% test)",
+    "train_rows": 5081,
+    "test_rows": 1270,
+    "train_period": "2006-07-23 to 2018-03-28",
+    "test_period": "2018-03-28 to 2018-06-14",
+    "target": "viral = views >= 75th percentile of videos first trending in the same month",
+    "train_cohort_cutoffs": {
+      "2017-11": 942935,
+      "2017-12": 1017799,
+      "2018-01": 916246,
+      "2018-02": 1144170,
+      "2018-03": 1800483
+    },
+    "test_cohort_cutoffs": {
+      "2018-04": 2629917,
+      "2018-05": 3452414,
+      "2018-06": 4256285
+    },
+    "train_viral_rate": 0.2503,
+    "test_viral_rate": 0.2512,
+    "cv": "TimeSeriesSplit(5) inside the training period"
   },
   "models": {
     "Logistic Regression": {
-      "auc": 0.5184,
-      "ap": 0.2585,
-      "cv_mean": 0.5254,
-      "cv_std": 0.0049
+      "auc": 0.7528,
+      "ap": 0.4959,
+      "cv_mean": 0.7339,
+      "cv_std": 0.0484
     },
     "Random Forest": {
-      "auc": 0.6141,
-      "ap": 0.3315,
-      "cv_mean": 0.6117,
-      "cv_std": 0.01
+      "auc": 0.7492,
+      "ap": 0.4925,
+      "cv_mean": 0.7456,
+      "cv_std": 0.025
     },
     "XGBoost": {
-      "auc": 0.6223,
-      "ap": 0.3294,
-      "cv_mean": 0.6172,
-      "cv_std": 0.0055
+      "auc": 0.7401,
+      "ap": 0.4814,
+      "cv_mean": 0.7532,
+      "cv_std": 0.0254
     }
+  },
+  "category_baseline_auc": 0.6729,
+  "deployed_model": "XGBoost",
+  "best_model_by_cv": "XGBoost",
+  "decision_threshold": 0.29,
+  "decision_threshold_method": "maximises F1 on out-of-fold TimeSeriesSplit predictions (training period only)",
+  "test_metrics": {
+    "default_0.50": {
+      "threshold": 0.5,
+      "flagged": 390,
+      "true_positives": 166,
+      "precision": 0.4256,
+      "recall": 0.5204,
+      "f1": 0.4683,
+      "precision_lift_vs_random": 1.69,
+      "median_views_flagged": 2719942.0,
+      "median_views_all_test": 1370545.0
+    },
+    "tuned": {
+      "threshold": 0.29,
+      "flagged": 764,
+      "true_positives": 273,
+      "precision": 0.3573,
+      "recall": 0.8558,
+      "f1": 0.5042,
+      "precision_lift_vs_random": 1.42,
+      "median_views_flagged": 2059965.5,
+      "median_views_all_test": 1370545.0
+    }
+  },
+  "channel_fallback": {
+    "avg_views": 1962117.2407494884,
+    "avg_engagement": 0.03370713064820828
   },
   "top_features": [
     "channel_avg_views",
+    "channel_avg_engagement",
     "category_encoded",
-    "channel_trending_count",
     "tag_count",
-    "is_power_creator"
+    "channel_trending_count"
   ],
-  "ab_test": {
-    "obs_diff_views": 99404,
-    "ci_lo": -1531832,
-    "ci_hi": 1738770,
-    "statistically_significant": false
-  },
-  "business": {
-    "threshold": 0.5,
-    "precision": 0.3811,
-    "recall": 0.2825,
-    "view_lift_factor": 11.1
-  }
+  "model_path": "models/xgboost_viral.json"
 }

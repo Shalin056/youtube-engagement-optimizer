@@ -1,23 +1,30 @@
 """
 tests/test_pipeline.py — Unit & Integration Tests
 ===================================================
-Tests for data loading, feature engineering, model training,
-prediction, and API endpoints.
+Covers data loading (synthetic + Kaggle format), feature engineering, the
+leak-free channel history, the time split, training, inference, the API,
+the SQL database and the Tableau table.
+
+The tests are hermetic: they train a small model into a temporary folder,
+so they never depend on (or overwrite) the artifacts in models/ and data/.
 
 Run:
     pytest tests/ -v
-    pytest tests/ -v --tb=short   # compact tracebacks
-    pytest tests/ -v -k "features"  # run only feature tests
 """
 
-import sys, json, warnings
+import json
+import sqlite3
+import sys
+import warnings
 from pathlib import Path
+
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import pytest
 import numpy as np
 import pandas as pd
+import pytest
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Fixtures
@@ -25,423 +32,540 @@ import pandas as pd
 
 @pytest.fixture(scope="session")
 def raw_df():
-    """Load a small calibrated dataset once for all tests."""
     from data_loader import generate_dataset
-    return generate_dataset(n_rows=500, seed=0)
+    return generate_dataset(n_rows=1500, seed=0)
 
 
 @pytest.fixture(scope="session")
-def engineered_df(raw_df):
-    """
-    Fixture: engineered feature set, including channel stats.
-
-    For these structural/range checks (not a leakage test), channel stats are
-    computed and applied over the whole small fixture dataset — equivalent to
-    treating it as a single "training set". The dedicated leakage test below
-    exercises compute_channel_stats/apply_channel_stats across a real split.
-    """
-    from src.features import engineer_features, add_target, compute_channel_stats, apply_channel_stats
-    df, le = engineer_features(raw_df)
-    stats = compute_channel_stats(df)
-    df = apply_channel_stats(df, stats)
-    df = add_target(df)
+def featured_df(raw_df):
+    from src.train import build_features
+    df, le = build_features(raw_df)
     return df, le
 
 
 @pytest.fixture(scope="session")
-def trained_model():
-    """Train and return a model (uses small data for speed), following the
-    same leak-free split -> channel-stats order as src/train.py."""
+def small_run():
+    """A full (small) training run, as produced by src/train.py."""
     from data_loader import generate_dataset
-    from src.features import (
-        engineer_features, add_target, get_feature_matrix,
-        compute_channel_stats, apply_channel_stats,
-    )
-    from src.config import PRE_PUBLISH_FEATURES, XGBOOST_PARAMS
-    import xgboost as xgb
-    from sklearn.model_selection import train_test_split
+    from src.train import run_pipeline
+    raw = generate_dataset(n_rows=4000, seed=1)
+    return run_pipeline(verbose=False, raw=raw, source="synthetic-test")
 
-    df = generate_dataset(n_rows=2000, seed=42)
-    df, le = engineer_features(df)
-    df = add_target(df)
 
-    df_train, df_test = train_test_split(df, test_size=0.2, random_state=42, stratify=df["viral"])
-    stats = compute_channel_stats(df_train)
-    df_train = apply_channel_stats(df_train, stats)
-    df_test  = apply_channel_stats(df_test,  stats)
+@pytest.fixture(scope="session")
+def artifacts(small_run, tmp_path_factory):
+    """Save the small run's artifacts to a temp folder."""
+    from src.train import save_artifacts
+    d = tmp_path_factory.mktemp("artifacts")
+    paths = dict(model_path=d / "model.json", le_path=d / "le.pkl",
+                 shap_path=d / "shap.csv", summary_path=d / "summary.json")
+    save_artifacts(small_run, verbose=False, **paths)
+    return paths
 
-    X_train, y_train = get_feature_matrix(df_train, PRE_PUBLISH_FEATURES), df_train["viral"]
-    X_test,  y_test  = get_feature_matrix(df_test,  PRE_PUBLISH_FEATURES), df_test["viral"]
 
-    model = xgb.XGBClassifier(**XGBOOST_PARAMS)
-    model.fit(X_train, y_train)
-    return model, le, X_test, y_test
+@pytest.fixture(scope="session")
+def predictor(artifacts):
+    from src.predict import ViralPredictor
+    return ViralPredictor(model_path=artifacts["model_path"], le_path=artifacts["le_path"],
+                          summary_path=artifacts["summary_path"])
+
+
+@pytest.fixture()
+def client(predictor, monkeypatch):
+    from fastapi.testclient import TestClient
+    import api.server as server
+    monkeypatch.setattr(server, "_predictor", predictor)
+    return TestClient(server.app)
+
+
+def _history_frame(rows):
+    """Tiny frame for channel-history tests: (channel, publish, trending yy.dd.mm, views, eng)."""
+    df = pd.DataFrame(rows, columns=["channel_title", "publish_time", "trending_date",
+                                     "views", "engagement_rate"])
+    df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True)
+    return df
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Data Loading Tests
+# 1. Data loading
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestDataLoading:
 
-    def test_dataset_shape(self, raw_df):
-        """Dataset should have expected number of rows and required columns."""
-        assert len(raw_df) == 500
-        required = ["video_id", "channel_title", "category", "publish_time",
-                    "views", "likes", "dislikes", "comment_count", "tag_count"]
-        for col in required:
-            assert col in raw_df.columns, f"Missing column: {col}"
+    def test_schema(self, raw_df):
+        from data_loader import RAW_COLUMNS
+        assert list(raw_df.columns) == RAW_COLUMNS
+        assert len(raw_df) == 1500
 
-    def test_no_negative_values(self, raw_df):
-        """Engagement counts must be non-negative."""
-        for col in ["views", "likes", "dislikes", "comment_count"]:
-            assert (raw_df[col] >= 0).all(), f"Negative values in {col}"
+    def test_no_negative_counts(self, raw_df):
+        for col in ["views", "likes", "dislikes", "comment_count", "tag_count"]:
+            assert (raw_df[col] >= 0).all(), col
 
     def test_views_range(self, raw_df):
-        """Views should be in a realistic range (1K – 250M)."""
         assert raw_df["views"].min() >= 1_000
         assert raw_df["views"].max() <= 250_000_000
 
-    def test_category_coverage(self, raw_df):
-        """All 12 expected categories should be present."""
+    def test_all_categories_present(self, raw_df):
         from src.config import CATEGORIES
-        present = set(raw_df["category"].unique())
-        for cat in CATEGORIES:
-            assert cat in present, f"Category missing: {cat}"
+        assert set(CATEGORIES) <= set(raw_df["category"].unique())
 
-    def test_timestamps_valid(self, raw_df):
-        """publish_time should be parseable and within expected range."""
-        times = pd.to_datetime(raw_df["publish_time"], utc=True, errors="coerce")
-        assert times.isna().sum() == 0, "Some timestamps failed to parse"
-        assert times.min().year >= 2017
-        assert times.max().year <= 2019
+    def test_trending_not_before_publish(self, raw_df):
+        td = pd.to_datetime(raw_df["trending_date"], format="%y.%d.%m")
+        pub = pd.to_datetime(raw_df["publish_time"]).dt.tz_localize(None).dt.normalize()
+        assert (td >= pub).all()
 
     def test_likes_le_views(self, raw_df):
-        """Likes should not exceed views (sanity check)."""
         assert (raw_df["likes"] <= raw_df["views"]).all()
 
-    def test_reproducibility(self):
-        """Same seed must produce identical data."""
+    def test_reproducible(self):
         from data_loader import generate_dataset
-        df1 = generate_dataset(n_rows=100, seed=99)
-        df2 = generate_dataset(n_rows=100, seed=99)
-        pd.testing.assert_frame_equal(df1[["views", "likes"]], df2[["views", "likes"]])
+        pd.testing.assert_frame_equal(generate_dataset(200, seed=9), generate_dataset(200, seed=9))
+
+
+class TestKaggleLoader:
+    """load_kaggle_dataset on a tiny file in the real Kaggle USvideos.csv format."""
+
+    @pytest.fixture()
+    def kaggle_files(self, tmp_path):
+        rows = [
+            # video A trends on 3 days; stats grow; must collapse to ONE row
+            ("A", "18.14.01", "Chan1", 10, "2018-01-13T10:00:00.000Z", "a|b|c", 100, 10, 1, 5, "False", "False", "False"),
+            ("A", "18.15.01", "Chan1", 10, "2018-01-13T10:00:00.000Z", "a|b|c", 300, 20, 2, 9, "False", "False", "False"),
+            ("A", "18.16.01", "Chan1", 10, "2018-01-13T10:00:00.000Z", "a|b|c", 500, 30, 3, 12, "False", "False", "False"),
+            ("B", "18.20.01", "Chan2", 24, "2018-01-19T22:00:00.000Z", "[none]", 1000, 50, 5, 7, "True", "False", "False"),
+            ("C", "18.21.01", "Chan2", 99, "2018-01-20T08:00:00.000Z", "x", 50, 1, 0, 0, "False", "True", "False"),
+        ]
+        cols = ["video_id", "trending_date", "channel_title", "category_id", "publish_time", "tags",
+                "views", "likes", "dislikes", "comment_count",
+                "comments_disabled", "ratings_disabled", "video_error_or_removed"]
+        csv = tmp_path / "USvideos.csv"
+        pd.DataFrame(rows, columns=cols).to_csv(csv, index=False)
+        js = tmp_path / "US_category_id.json"
+        js.write_text(json.dumps({"items": [
+            {"id": "10", "snippet": {"title": "Music"}},
+            {"id": "24", "snippet": {"title": "Entertainment"}},
+        ]}), encoding="utf-8")
+        return csv, js
+
+    def test_one_row_per_video_with_final_stats(self, kaggle_files):
+        from data_loader import load_kaggle_dataset
+        df = load_kaggle_dataset(*kaggle_files).set_index("video_id")
+        assert len(df) == 3
+        assert df.loc["A", "views"] == 500                 # last appearance
+        assert df.loc["A", "trending_date"] == "18.14.01"  # FIRST trending day
+        assert df.loc["A", "stats_date"] == "18.16.01"     # day the stats were recorded
+
+    def test_tags_categories_flags(self, kaggle_files):
+        from data_loader import load_kaggle_dataset
+        df = load_kaggle_dataset(*kaggle_files).set_index("video_id")
+        assert df.loc["A", "tag_count"] == 3
+        assert df.loc["B", "tag_count"] == 0               # "[none]"
+        assert df.loc["A", "category"] == "Music"
+        assert df.loc["C", "category"] == "Unknown"        # id 99 not in the JSON
+        assert bool(df.loc["B", "comments_disabled"]) is True
+        assert bool(df.loc["C", "ratings_disabled"]) is True
+
+    def test_runs_through_feature_pipeline(self, kaggle_files):
+        from data_loader import load_kaggle_dataset
+        from src.train import build_features
+        from src.features import get_feature_matrix
+        from src.config import PRE_PUBLISH_FEATURES
+        df, _ = build_features(load_kaggle_dataset(*kaggle_files))
+        X = get_feature_matrix(df, PRE_PUBLISH_FEATURES)
+        assert X.shape == (3, len(PRE_PUBLISH_FEATURES))
+        # Chan2's video C (published 01-20 08:00) may use video B only once B's
+        # stats were observed: end of 18.20.01 = 2018-01-21 00:00 > 01-20 08:00.
+        c = df.set_index("video_id").loc["C"]
+        assert c["channel_trending_count"] == 0
+
+    def test_missing_columns_raise(self, tmp_path):
+        from data_loader import load_kaggle_dataset
+        bad = tmp_path / "bad.csv"
+        pd.DataFrame({"video_id": ["x"]}).to_csv(bad, index=False)
+        with pytest.raises(ValueError):
+            load_kaggle_dataset(bad)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. Feature Engineering Tests
+# 2. Feature engineering
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestFeatureEngineering:
 
-    def test_engagement_rate_bounds(self, engineered_df):
-        """Engagement rate must be between 0 and 1."""
-        df, _ = engineered_df
-        assert (df["engagement_rate"] >= 0).all()
-        assert (df["engagement_rate"] <= 1).all()
+    def test_ratios_bounded(self, featured_df):
+        df, _ = featured_df
+        assert df["engagement_rate"].between(0, 1).all()
+        assert df["virality_index"].between(0, 1).all()
 
-    def test_log_transforms_positive(self, engineered_df):
-        """Log-transformed features must be non-negative."""
-        df, _ = engineered_df
+    def test_log_transforms_non_negative(self, featured_df):
+        df, _ = featured_df
         for col in ["log_views", "log_likes", "log_comments"]:
-            assert (df[col] >= 0).all(), f"{col} has negative values"
+            assert (df[col] >= 0).all()
 
-    def test_temporal_features_range(self, engineered_df):
-        """Temporal features must be within valid ranges."""
-        df, _ = engineered_df
+    def test_temporal_ranges(self, featured_df):
+        df, _ = featured_df
         assert df["publish_hour"].between(0, 23).all()
         assert df["publish_weekday"].between(0, 6).all()
         assert df["publish_month"].between(1, 12).all()
 
-    def test_binary_features(self, engineered_df):
-        """Binary features must only contain 0 or 1."""
-        df, _ = engineered_df
-        for col in ["is_weekend", "is_peak_hour", "has_no_comments",
-                    "has_no_ratings", "is_power_creator"]:
-            unique_vals = set(df[col].unique())
-            assert unique_vals.issubset({0, 1}), f"{col} has non-binary values: {unique_vals}"
+    def test_derived_flags_consistent(self, featured_df):
+        from src.config import PEAK_HOURS_UTC, POWER_CREATOR_MIN_VIDEOS
+        df, _ = featured_df
+        assert (df["is_weekend"] == (df["publish_weekday"] >= 5)).all()
+        assert (df["is_peak_hour"] == df["publish_hour"].between(*PEAK_HOURS_UTC)).all()
+        assert (df["is_power_creator"] == (df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS)).all()
 
-    def test_channel_features_non_negative(self, engineered_df):
-        """Channel aggregate features must be non-negative."""
-        df, _ = engineered_df
-        assert (df["channel_trending_count"] >= 1).all()
-        assert (df["channel_avg_views"] >= 0).all()
-        assert (df["channel_avg_engagement"] >= 0).all()
-
-    def test_no_nulls_in_features(self, engineered_df):
-        """No NaN values in model input features after engineering."""
+    def test_model_features_complete(self, featured_df):
         from src.config import PRE_PUBLISH_FEATURES
-        df, _ = engineered_df
-        null_counts = df[PRE_PUBLISH_FEATURES].isnull().sum()
-        assert null_counts.sum() == 0, f"NaN values found:\n{null_counts[null_counts > 0]}"
+        from src.features import get_feature_matrix
+        df, _ = featured_df
+        X = get_feature_matrix(df, PRE_PUBLISH_FEATURES)
+        assert not X.isna().any().any()
 
-    def test_target_class_balance(self, engineered_df):
-        """Viral rate should be close to 25% (top quartile definition)."""
-        df, _ = engineered_df
-        rate = df["viral"].mean()
-        assert 0.20 <= rate <= 0.30, f"Viral rate {rate:.3f} outside expected 20–30%"
-
-    def test_virality_index_range(self, engineered_df):
-        """Virality index must be between 0 and 1."""
-        df, _ = engineered_df
-        assert (df["virality_index"] >= 0).all()
-        assert (df["virality_index"] <= 1).all()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 3. Model Training Tests
-# ─────────────────────────────────────────────────────────────────────────────
-
-class TestModelTraining:
-
-    def test_model_trains_without_error(self, trained_model):
-        """Model should train and return predictions without error."""
-        model, le, X_test, y_test = trained_model
-        preds = model.predict(X_test)
-        assert len(preds) == len(y_test)
-
-    def test_probabilities_in_range(self, trained_model):
-        """Predicted probabilities must be between 0 and 1."""
-        model, le, X_test, y_test = trained_model
-        proba = model.predict_proba(X_test)[:, 1]
-        assert (proba >= 0).all()
-        assert (proba <= 1).all()
-
-    def test_auc_above_baseline(self, trained_model):
-        """AUC should be meaningfully above random (0.5).
-
-        Threshold is intentionally modest (0.55, not 0.65+): once channel
-        stats are computed leak-free from the training split only, the
-        genuine signal in this dataset is real but far weaker than the
-        pre-fix, leaky AUC (~0.77) implied. See README methodology note.
-        """
-        from sklearn.metrics import roc_auc_score
-        model, le, X_test, y_test = trained_model
-        proba = model.predict_proba(X_test)[:, 1]
-        auc = roc_auc_score(y_test, proba)
-        assert auc > 0.55, f"AUC {auc:.4f} is too close to random baseline"
-
-    def test_feature_count_matches(self, trained_model):
-        """Model must have been trained on exactly PRE_PUBLISH_FEATURES."""
-        from src.config import PRE_PUBLISH_FEATURES
-        model, le, X_test, y_test = trained_model
-        assert X_test.shape[1] == len(PRE_PUBLISH_FEATURES)
-
-    def test_predictions_are_binary(self, trained_model):
-        """Hard predictions must only be 0 or 1."""
-        model, le, X_test, y_test = trained_model
-        preds = model.predict(X_test)
-        assert set(preds).issubset({0, 1}), "Predictions contain non-binary values"
-
-    def test_no_data_leakage(self):
-        """
-        Training features must not include post-publish signals.
-        Verifies that views, likes, comments are NOT in feature set.
-        """
+    def test_no_post_publish_features_in_model(self):
         from src.config import PRE_PUBLISH_FEATURES, POST_PUBLISH_FEATURES
-        leaky = set(PRE_PUBLISH_FEATURES) & set(POST_PUBLISH_FEATURES)
-        assert len(leaky) == 0, f"Data leakage: {leaky} in both feature sets"
+        assert not set(PRE_PUBLISH_FEATURES) & set(POST_PUBLISH_FEATURES)
+        assert not {"views", "likes", "dislikes", "comment_count", "viral"} & set(PRE_PUBLISH_FEATURES)
 
-    def test_channel_stats_no_self_leakage(self):
-        """
-        Regression test for the original leakage bug: a channel's
-        channel_avg_views must come only from OTHER rows used to fit the
-        stats, never from the row's own `views` value.
+    def test_get_feature_matrix_errors(self, featured_df):
+        from src.features import get_feature_matrix
+        df, _ = featured_df
+        with pytest.raises(KeyError):
+            get_feature_matrix(df, ["not_a_column"])
+        bad = df.copy()
+        bad.loc[bad.index[0], "tag_count"] = np.nan
+        with pytest.raises(ValueError):
+            get_feature_matrix(bad, ["tag_count"])
 
-        Previously, channel-level aggregates were computed over the whole
-        dataset before any split, so a channel appearing once had
-        channel_avg_views == its own views (100% leakage of the label-
-        determining variable). compute_channel_stats/apply_channel_stats
-        must keep held-out rows from influencing their own feature.
-        """
-        from src.features import compute_channel_stats, apply_channel_stats
+    def test_days_to_trend_uses_calendar_days(self):
+        from src.features import build_trend_features
+        df = pd.DataFrame({"publish_time": ["2018-01-01T23:30:00Z"], "trending_date": ["18.02.01"]})
+        assert build_trend_features(df)["days_to_trend"].iloc[0] == 1
 
+
+class TestChannelHistory:
+    """add_channel_history_features must only use information known at publish time."""
+
+    def test_never_uses_own_or_unobserved_videos(self):
+        from src.features import add_channel_history_features
+        df = _history_frame([
+            ("A", "2018-01-01 10:00", "18.01.01", 100.0, 0.10),  # observed from 01-02 00:00
+            ("A", "2018-01-01 20:00", "18.03.01", 200.0, 0.20),  # observed from 01-04 00:00
+            ("A", "2018-01-03 12:00", "18.03.01", 400.0, 0.40),  # sees only video 0
+            ("A", "2018-01-10 12:00", "18.10.01", 800.0, 0.80),  # sees videos 0, 1, 2
+        ])
+        out = add_channel_history_features(df)
+        assert out["channel_trending_count"].tolist() == [0, 0, 1, 3]
+        assert out.loc[2, "channel_avg_views"] == 100.0           # NOT 150 (video 1 unobserved)
+        assert out.loc[3, "channel_avg_views"] == pytest.approx(700 / 3)
+        assert out.loc[3, "channel_avg_engagement"] == pytest.approx(0.7 / 3)
+
+    def test_later_videos_do_not_change_earlier_features(self):
+        from src.features import add_channel_history_features
+        rows = [("A", "2018-01-01 10:00", "18.01.01", 100.0, 0.1),
+                ("A", "2018-01-05 10:00", "18.05.01", 300.0, 0.3)]
+        before = add_channel_history_features(_history_frame(rows))
+        after = add_channel_history_features(_history_frame(rows + [
+            ("A", "2018-01-09 10:00", "18.09.01", 9e9, 0.9)]))
+        pd.testing.assert_frame_equal(before, after.iloc[:2])
+
+    def test_own_views_do_not_affect_own_features(self):
+        from src.features import add_channel_history_features
+        rows = [("A", "2018-01-01 10:00", "18.01.01", 100.0, 0.1),
+                ("A", "2018-01-05 10:00", "18.05.01", 300.0, 0.3)]
+        a = add_channel_history_features(_history_frame(rows))
+        rows[1] = ("A", "2018-01-05 10:00", "18.05.01", 9e9, 0.9)
+        b = add_channel_history_features(_history_frame(rows))
+        cols = ["channel_trending_count", "channel_avg_views", "channel_avg_engagement"]
+        pd.testing.assert_frame_equal(a[cols], b[cols])
+
+    def test_new_channel_gets_platform_prior_mean(self):
+        from src.features import add_channel_history_features
+        df = _history_frame([
+            ("A", "2018-01-01 10:00", "18.01.01", 100.0, 0.1),
+            ("B", "2018-01-01 12:00", "18.01.01", 300.0, 0.3),
+            ("C", "2018-01-05 10:00", "18.05.01", 5000.0, 0.5),
+        ])
+        out = add_channel_history_features(df)
+        assert out.loc[0, "channel_avg_views"] == 0.0              # nothing observed yet
+        assert out.loc[2, "channel_trending_count"] == 0
+        assert out.loc[2, "channel_avg_views"] == pytest.approx(200.0)
+        assert out.loc[2, "channel_avg_engagement"] == pytest.approx(0.2)
+
+    def test_matches_brute_force_on_synthetic_data(self, featured_df):
+        from src.features import _stats_observed_time
+        df, _ = featured_df
+        obs = _stats_observed_time(df)
+        rng = np.random.default_rng(3)
+        for i in rng.choice(len(df), 60, replace=False):
+            seen = (df["channel_title"] == df["channel_title"].iloc[i]) & (obs < df["publish_time"].iloc[i])
+            assert df["channel_trending_count"].iloc[i] == seen.sum()
+            if seen.sum():
+                assert df["channel_avg_views"].iloc[i] == pytest.approx(df.loc[seen, "views"].mean())
+
+    def test_idempotent_and_order_preserving(self, featured_df):
+        from src.features import add_channel_history_features
+        df, _ = featured_df
+        again = add_channel_history_features(df)
+        assert (again["video_id"].values == df["video_id"].values).all()
+        pd.testing.assert_series_equal(again["channel_avg_views"], df["channel_avg_views"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. Split & target
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestSplitAndTarget:
+
+    def test_time_split_is_strictly_chronological(self, featured_df):
+        from src.features import time_split
+        df, _ = featured_df
+        train, test = time_split(df, test_size=0.2)
+        assert train["publish_time"].max() < test["publish_time"].min()
+        assert len(train) + len(test) == len(df)
+        assert not set(train["video_id"]) & set(test["video_id"])
+        assert abs(len(test) / len(df) - 0.2) < 0.02
+
+    def test_time_split_rejects_bad_size(self, featured_df):
+        from src.features import time_split
+        with pytest.raises(ValueError):
+            time_split(featured_df[0], test_size=0)
+
+    def test_cohort_labels_computed_within_each_split(self, featured_df):
+        from src.train import split_and_label
+        from src.features import add_cohort_target
+        df, _ = featured_df
+        train, test, train_cut, test_cut = split_and_label(df)
+        # train labels depend only on train rows: relabelling train alone gives the same result
+        again, _ = add_cohort_target(train.drop(columns=["viral", "viral_threshold"]))
+        assert (again["viral"] == train["viral"]).all()
+        for cohort, cut in train_cut.items():
+            rows = train[train["trending_cohort"] == cohort]
+            assert cut == pytest.approx(rows["views"].quantile(0.75))
+            assert (rows["viral"] == (rows["views"] >= cut)).all()
+        assert 0.22 <= train["viral"].mean() <= 0.28
+        assert 0.22 <= test["viral"].mean() <= 0.28
+
+    def test_small_cohorts_merged_into_nearest(self):
+        from src.features import add_cohort_target
         df = pd.DataFrame({
-            "channel_title":   ["A", "A", "B"],
-            "views":           [1_000_000, 3_000_000, 500_000],
-            "engagement_rate": [0.05, 0.04, 0.03],
+            "views": np.arange(1, 311),
+            "trending_date": ["18.15.01"] * 150 + ["18.15.02"] * 150 + ["18.15.04"] * 10,
+            "publish_time": pd.to_datetime(["2018-01-10"] * 310, utc=True),
         })
-        train = df.iloc[[0, 2]]   # channel A's first video + channel B
-        held_out = df.iloc[[1]]  # channel A's second video, NOT in train
+        out, cut = add_cohort_target(df, min_cohort_size=100)
+        assert set(cut.index) == {"2018-01", "2018-02"}               # the 10-video April cohort...
+        assert (out["trending_cohort"].iloc[-10:] == "2018-02").all()  # ...joins the nearest month
 
-        stats = compute_channel_stats(train)
-        held_out_applied = apply_channel_stats(held_out, stats)
+    def test_cohort_target_removes_level_drift(self):
+        """A month where every video has 10x the views must not become 'all viral'."""
+        from src.features import add_cohort_target
+        rng = np.random.default_rng(0)
+        v = rng.lognormal(13, 1, 400)
+        df = pd.DataFrame({
+            "views": np.concatenate([v[:200], v[200:] * 10]),
+            "trending_date": ["18.15.01"] * 200 + ["18.15.04"] * 200,
+            "publish_time": pd.to_datetime(["2018-01-14"] * 200 + ["2018-04-14"] * 200, utc=True),
+        })
+        out, cut = add_cohort_target(df)
+        assert set(cut.index) == {"2018-01", "2018-04"}
+        rates = out.groupby("trending_cohort")["viral"].mean()
+        assert rates.between(0.24, 0.26).all()
 
-        assert held_out_applied["channel_avg_views"].iloc[0] == 1_000_000, (
-            "channel_avg_views for the held-out row must come from the "
-            "training row only (1,000,000), not include its own views (3,000,000)"
-        )
-
-    def test_unseen_channel_gets_global_fallback(self):
-        """
-        A channel absent from the training split (e.g. it only appears in
-        the test split) must fall back to the training-set global average,
-        not leak any information derived from its own row.
-        """
-        from data_loader import generate_dataset
-        from src.features import engineer_features, compute_channel_stats, apply_channel_stats
-
-        df = generate_dataset(n_rows=3000, seed=7)
-        df, _ = engineer_features(df)
-
-        test_only_channel = df["channel_title"].iloc[0]
-        train_df = df[df["channel_title"] != test_only_channel]
-        test_df  = df[df["channel_title"] == test_only_channel].copy()
-
-        stats = compute_channel_stats(train_df)
-        test_df = apply_channel_stats(test_df, stats)
-
-        expected_fallback = stats["channel_avg_views"].mean()
-        assert np.isclose(test_df["channel_avg_views"].iloc[0], expected_fallback)
-        assert not np.isclose(test_df["channel_avg_views"].iloc[0], test_df["views"].iloc[0])
+    def test_add_target_reuses_given_threshold(self):
+        from src.features import add_target
+        df = pd.DataFrame({"views": [1, 5, 10]})
+        out, thr = add_target(df, threshold=5)
+        assert thr == 5 and out["viral"].tolist() == [0, 1, 1]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Prediction Interface Tests
+# 4. Training
 # ─────────────────────────────────────────────────────────────────────────────
 
-class TestPredictInterface:
-    """Tests for the ViralPredictor class — requires trained model saved to disk."""
+class TestTraining:
 
-    SAMPLE_INPUT = {
-        "category":               "Music",
-        "tag_count":              20,
-        "publish_hour":           15,
-        "publish_weekday":        2,
-        "publish_month":          3,
-        "is_weekend":             0,
-        "is_peak_hour":           1,
-        "has_no_comments":        0,
-        "has_no_ratings":         0,
-        "channel_trending_count": 8,
-        "channel_avg_views":      2_500_000.0,
-        "channel_avg_engagement": 0.055,
-        "is_power_creator":       1,
-    }
+    def test_all_models_beat_random(self, small_run):
+        for name, r in small_run["results"].items():
+            assert r["auc"] > 0.6, f"{name} AUC {r['auc']:.3f}"
 
-    def test_prediction_output_structure(self):
-        """Prediction must return required keys."""
-        try:
-            from src.predict import ViralPredictor
-            predictor = ViralPredictor()
-        except FileNotFoundError:
-            pytest.skip("Model not trained yet — run python src/train.py first")
+    def test_cv_is_forward_chaining(self, small_run):
+        from sklearn.model_selection import TimeSeriesSplit
+        from src.config import CV_SPLITS
+        X = small_run["X_train"]
+        for tr, va in TimeSeriesSplit(CV_SPLITS).split(X):
+            assert tr.max() < va.min()
+        assert small_run["df_train"]["publish_time"].is_monotonic_increasing
 
-        result = predictor.predict_single(self.SAMPLE_INPUT)
-        required_keys = ["viral_probability", "viral_prediction", "confidence_tier"]
-        for k in required_keys:
-            assert k in result, f"Missing key: {k}"
+    def test_tune_threshold_picks_f1_optimum(self):
+        from src.train import tune_threshold
+        y = np.array([0, 0, 0, 1, 1])
+        p = np.array([0.1, 0.2, 0.3, 0.6, 0.7])
+        t = tune_threshold(y, p)
+        assert 0.3 < t <= 0.6
 
-    def test_probability_is_float_in_range(self):
-        """Probability must be a float between 0 and 1."""
-        try:
-            from src.predict import ViralPredictor
-            predictor = ViralPredictor()
-        except FileNotFoundError:
-            pytest.skip("Model not trained yet")
+    def test_lr_pipeline_one_hot_encodes_category(self):
+        from src.train import make_models
+        lr = make_models()["Logistic Regression"]
+        assert "prep" in lr.named_steps
 
-        result = predictor.predict_single(self.SAMPLE_INPUT)
-        p = result["viral_probability"]
-        assert isinstance(p, float)
-        assert 0.0 <= p <= 1.0
+    def test_summary_schema(self, small_run):
+        s = small_run["summary"]
+        for key in ["dataset", "split", "models", "category_baseline_auc", "deployed_model",
+                    "decision_threshold", "test_metrics", "channel_fallback", "top_features"]:
+            assert key in s, key
+        assert 0.05 <= s["decision_threshold"] <= 0.95
+        tm = s["test_metrics"]["tuned"]
+        assert tm["flagged"] >= tm["true_positives"]
+        json.dumps(s)  # must be JSON-serialisable
 
-    def test_confidence_tier_is_valid(self):
-        """Confidence tier must be one of the expected strings."""
-        try:
-            from src.predict import ViralPredictor
-            predictor = ViralPredictor()
-        except FileNotFoundError:
-            pytest.skip("Model not trained yet")
-
-        result = predictor.predict_single(self.SAMPLE_INPUT)
-        valid_tiers = {"Very High", "High", "Moderate", "Low", "Very Low"}
-        assert result["confidence_tier"] in valid_tiers
-
-    def test_batch_prediction_count(self):
-        """Batch prediction should return same count as input."""
-        try:
-            from src.predict import ViralPredictor
-            predictor = ViralPredictor()
-        except FileNotFoundError:
-            pytest.skip("Model not trained yet")
-
-        batch = [self.SAMPLE_INPUT] * 5
-        results = predictor.predict_batch(batch)
-        assert len(results) == 5
-
-    def test_music_scores_higher_than_travel(self):
-        """
-        Music should generally score higher than Travel & Events.
-        Validates model captures real category signal.
-        """
-        try:
-            from src.predict import ViralPredictor
-            predictor = ViralPredictor()
-        except FileNotFoundError:
-            pytest.skip("Model not trained yet")
-
-        music_score  = predictor.predict_single({**self.SAMPLE_INPUT, "category": "Music"})
-        travel_score = predictor.predict_single({**self.SAMPLE_INPUT, "category": "Travel & Events"})
-        assert music_score["viral_probability"] >= travel_score["viral_probability"], \
-            "Music should score ≥ Travel & Events (category signal not captured)"
+    def test_saved_summary_matches_run(self, artifacts, small_run):
+        saved = json.loads(Path(artifacts["summary_path"]).read_text(encoding="utf-8"))
+        assert saved["decision_threshold"] == small_run["summary"]["decision_threshold"]
+        assert Path(artifacts["model_path"]).exists() and Path(artifacts["le_path"]).exists()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. SQL / Data Integrity Tests
+# 5. Inference
 # ─────────────────────────────────────────────────────────────────────────────
 
-class TestDataIntegrity:
+SAMPLE = {"category": "Music", "tag_count": 20, "publish_hour": 15, "publish_weekday": 2,
+          "has_no_comments": False, "has_no_ratings": False,
+          "channel_trending_count": 8, "channel_avg_views": 2_500_000.0, "channel_avg_engagement": 0.05}
 
-    def test_category_distribution_realistic(self, raw_df):
-        """Top category (Entertainment) should have 15–25% of records."""
-        dist = raw_df["category"].value_counts(normalize=True)
-        entertainment_share = dist.get("Entertainment", 0)
-        assert 0.15 <= entertainment_share <= 0.30, \
-            f"Entertainment share {entertainment_share:.3f} outside expected 15–30%"
 
-    def test_median_views_realistic(self, raw_df):
-        """Median views should be in realistic range for trending videos."""
-        median = raw_df["views"].median()
-        assert 500_000 <= median <= 5_000_000, \
-            f"Median views {median:,.0f} outside realistic range"
+class TestPredictor:
 
-    def test_music_higher_views_than_education(self, raw_df):
-        """Music should have higher median views than Education (real-world pattern)."""
-        music_med = raw_df[raw_df["category"] == "Music"]["views"].median()
-        edu_med   = raw_df[raw_df["category"] == "Education"]["views"].median()
-        assert music_med > edu_med, \
-            f"Music median ({music_med:,.0f}) ≤ Education median ({edu_med:,.0f})"
+    def test_output_structure(self, predictor):
+        r = predictor.predict_single(SAMPLE)
+        assert set(r) == {"viral_probability", "viral_prediction", "likelihood_tier",
+                          "lift_vs_base_rate", "threshold_used"}
+        assert 0.0 <= r["viral_probability"] <= 1.0
+        assert r["likelihood_tier"] in {"Very High", "High", "Moderate", "Low", "Very Low"}
 
-    def test_engagement_rate_realistic(self, engineered_df):
-        """Mean engagement rate should match YouTube industry benchmark (~4–5%)."""
-        df, _ = engineered_df
-        mean_eng = df["engagement_rate"].mean()
-        assert 0.02 <= mean_eng <= 0.10, \
-            f"Mean engagement {mean_eng:.4f} outside realistic 2–10% range"
+    def test_uses_saved_threshold(self, predictor, small_run):
+        assert predictor.threshold == small_run["summary"]["decision_threshold"]
+        r = predictor.predict_single(SAMPLE)
+        assert r["viral_prediction"] == int(r["viral_probability"] >= predictor.threshold)
+
+    def test_derived_flags(self, predictor):
+        X = predictor._encode_input({**SAMPLE, "publish_weekday": 6, "publish_hour": 16})
+        assert X["is_weekend"].iloc[0] == 1 and X["is_peak_hour"].iloc[0] == 1
+        assert X["is_power_creator"].iloc[0] == 1
+        X = predictor._encode_input({**SAMPLE, "publish_weekday": 1, "publish_hour": 3,
+                                     "channel_trending_count": 2})
+        assert X["is_weekend"].iloc[0] == 0 and X["is_peak_hour"].iloc[0] == 0
+        assert X["is_power_creator"].iloc[0] == 0
+
+    def test_new_channel_uses_fallback(self, predictor):
+        X = predictor._encode_input({**SAMPLE, "channel_trending_count": 0,
+                                     "channel_avg_views": 1e9})
+        assert X["channel_avg_views"].iloc[0] == pytest.approx(predictor.fallback_views)
+
+    def test_unknown_category_rejected(self, predictor):
+        with pytest.raises(ValueError):
+            predictor.predict_single({**SAMPLE, "category": "Not A Category"})
+
+    def test_batch_matches_single(self, predictor):
+        batch = predictor.predict_batch([SAMPLE, {**SAMPLE, "category": "Travel & Events"}])
+        assert batch[0] == predictor.predict_single(SAMPLE)
+        assert predictor.predict_batch([]) == []
+
+    def test_music_scores_above_travel(self, predictor):
+        music = predictor.predict_single(SAMPLE)["viral_probability"]
+        travel = predictor.predict_single({**SAMPLE, "category": "Travel & Events"})["viral_probability"]
+        assert music > travel
+
+    def test_missing_model_raises(self, tmp_path):
+        from src.predict import ViralPredictor
+        with pytest.raises(FileNotFoundError):
+            ViralPredictor(model_path=tmp_path / "nope.json")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. Config Tests
+# 6. API
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestAPI:
+
+    def test_health(self, client):
+        assert client.get("/").json()["status"] == "healthy"
+
+    def test_predict(self, client):
+        r = client.post("/predict", json=SAMPLE)
+        assert r.status_code == 200
+        body = r.json()
+        assert 0 <= body["viral_probability"] <= 1 and "interpretation" in body
+
+    def test_predict_defaults_only(self, client):
+        assert client.post("/predict", json={}).status_code == 200
+
+    def test_validation_errors(self, client):
+        assert client.post("/predict", json={"publish_hour": 24}).status_code == 422
+        assert client.post("/predict", json={"channel_trending_count": -1}).status_code == 422
+        assert client.post("/predict", json={"category": "Nope"}).status_code == 422
+
+    def test_batch(self, client):
+        r = client.post("/predict/batch", json={"videos": [SAMPLE, SAMPLE, {}]})
+        assert r.status_code == 200 and r.json()["count"] == 3
+        assert client.post("/predict/batch", json={"videos": []}).status_code == 422
+        assert client.post("/predict/batch", json={"videos": [{}] * 101}).status_code == 422
+
+    def test_model_info(self, client, predictor):
+        info = client.get("/model/info").json()
+        assert info["decision_threshold"] == predictor.threshold
+        assert info["categories"] == predictor.categories
+        assert "auc" in info["test_metrics"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. SQL & Tableau
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestSQL:
+
+    def test_every_query_runs(self, raw_df, tmp_path):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sql"))
+        from build_database import build_database, run_all_queries, split_statements, SQL_FILE
+        db = build_database(tmp_path / "t.db", df=raw_df)
+        results = run_all_queries(db, verbose=False)
+        assert len(results) == len(split_statements(SQL_FILE.read_text(encoding="utf-8")))
+        assert len(results) >= 10
+        assert all(len(r) > 0 for r in results)
+        with sqlite3.connect(db) as con:
+            n = con.execute("SELECT COUNT(*) FROM youtube_trending").fetchone()[0]
+        assert n == len(raw_df)
+
+
+class TestTableau:
+
+    def test_fact_table_columns(self, raw_df):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tableau"))
+        from build_hyper_extract import build_fact_table, build_summaries
+        t = build_fact_table(raw_df)
+        for col in ["Video ID", "Category", "Views", "Channel Trending Count",
+                    "Creator Tier", "Days to Trend", "Is Viral (Top 25% Views)"]:
+            assert col in t.columns
+        assert len(t) == len(raw_df)
+        assert set(build_summaries(t)) == {"summary_by_category", "summary_weekly",
+                                           "summary_by_creator_tier", "summary_hour_weekday"}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 8. Config
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestConfig:
 
-    def test_feature_list_non_empty(self):
+    def test_features_unique_and_non_empty(self):
         from src.config import PRE_PUBLISH_FEATURES
-        assert len(PRE_PUBLISH_FEATURES) > 0
+        assert PRE_PUBLISH_FEATURES and len(PRE_PUBLISH_FEATURES) == len(set(PRE_PUBLISH_FEATURES))
 
-    def test_no_duplicate_features(self):
+    def test_publish_month_not_a_model_feature(self):
         from src.config import PRE_PUBLISH_FEATURES
-        assert len(PRE_PUBLISH_FEATURES) == len(set(PRE_PUBLISH_FEATURES)), \
-            "Duplicate features in PRE_PUBLISH_FEATURES"
+        assert "publish_month" not in PRE_PUBLISH_FEATURES
 
-    def test_paths_are_path_objects(self):
-        from src.config import DATA_DIR, OUTPUT_DIR, MODEL_DIR
-        from pathlib import Path
-        for p in [DATA_DIR, OUTPUT_DIR, MODEL_DIR]:
-            assert isinstance(p, Path)
-
-    def test_viral_quantile_valid(self):
-        from src.config import VIRAL_QUANTILE
-        assert 0.5 <= VIRAL_QUANTILE <= 0.95, \
-            f"VIRAL_QUANTILE {VIRAL_QUANTILE} should be between 0.5 and 0.95"
+    def test_settings_valid(self):
+        from src.config import VIRAL_QUANTILE, TEST_SIZE, CV_SPLITS, DEPLOYED_MODEL
+        assert 0.5 <= VIRAL_QUANTILE < 1 and 0 < TEST_SIZE < 0.5 and CV_SPLITS >= 2
+        assert DEPLOYED_MODEL == "XGBoost"

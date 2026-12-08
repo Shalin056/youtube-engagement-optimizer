@@ -21,3 +21,10 @@ hyperd.log
 # Models (if large)
 # models/*.pkl
 # models/*.json
+
+# SQLite database (rebuild with: python sql/build_database.py)
+data/*.db
+
+# pytest
+.pytest_cache/
+.coverage

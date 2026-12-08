@@ -1,59 +1,98 @@
 # 🎬 YouTube Trending Video — Engagement Analysis & Viral Prediction
 
-An end-to-end data science project covering exploratory analysis, NLP feature engineering, time-series analysis, machine learning, a REST API, SQL metrics, and an interactive Tableau dashboard — all on the YouTube Trending Video dataset.
-
----
-
-## 📊 Tableau Dashboard
-
-**▶ View live in your browser (no Tableau needed):**
-
-> Replace this URL with your actual Tableau Public link after publishing
-
-**Download the workbook (Tableau Desktop):** [`tableau/youtube_engagement_dashboard.twb`](tableau/youtube_engagement_dashboard.twb) — open it alongside [`tableau/youtube_engagement.hyper`](tableau/youtube_engagement.hyper) as the data source.
-
-### Dashboard contains 7 charts:
-
-| Chart | Type | Insight |
-|---|---|---|
-| KPI Tiles | Big number cards | Total videos · Avg views · Engagement rate · Viral rate |
-| Category Breakdown | Treemap | Categories sized + colored by views — Music dominates |
-| Views vs Engagement | Scatter plot | High views ≠ high engagement (News anomaly visible) |
-| Weekly Trends | Dual-axis line + bar | Publishing volume and avg views over 7 months |
-| Publish Window | Heatmap | Day × hour grid colored by viral rate |
-| Category Summary | Highlight table | All metrics, all categories, color-coded at a glance |
-| Creator Tiers | Bar + reference line | Top Tier channels vs Long Tail vs platform average |
-
-> **To build the dashboard:** open  in Tableau Desktop, then follow  — exact click-by-click steps for every chart, including colors (hex codes), chart types, and the final dark-themed layout.
+An end-to-end data science project on the **real Kaggle YouTube Trending dataset (US)**:
+exploratory analysis, content and time-series analysis, a leak-free machine-learning pipeline,
+a REST API, a SQL metrics suite, and a Tableau dashboard.
 
 ---
 
 ## 🎯 What This Project Does
 
-Predicts whether a YouTube video will go viral (reach the top 25% of views) using only information available *before* the video is posted. No likes, views, or comments used as inputs — zero data leakage from post-publish engagement signals.
+Predicts whether a trending YouTube video will reach the **top 25% of views among videos that
+trended in the same month**, using only information available **before** it is published
+(category, tags, publish time, and the channel's track record up to that moment). No likes,
+views, or comments of the video itself are used as inputs.
 
-**Best model:** XGBoost · AUC = 0.622 · 5-fold CV = 0.617 ± 0.006
+**Deployed model:** XGBoost · TimeSeriesSplit CV AUC **0.753 ± 0.025** · test AUC **0.740** on the
+latest 20% of videos · **+0.07 AUC over a category-only baseline** (0.673) · tuned decision
+threshold 0.29 (recall 0.86)
 
-> **Methodology note:** an earlier version of this pipeline computed channel-authority
-> features (`channel_avg_views`, `channel_avg_engagement`) over the *entire* dataset
-> before splitting into train/test. Because most channels appear only once or twice,
-> that meant a video's own view count leaked into its own "channel average" feature —
-> inflating the reported AUC to 0.771. The pipeline now derives channel stats from the
-> training split only (see `compute_channel_stats`/`apply_channel_stats` in
-> [`src/features.py`](src/features.py)) and applies them to the test split and every CV
-> fold independently. 0.622 is the honest, leak-free number.
+### How the evaluation is kept honest
+
+| Rule | How it is enforced |
+|---|---|
+| Inputs must be known before publishing | Only `PRE_PUBLISH_FEATURES` ([src/config.py](src/config.py)); a test asserts no overlap with post-publish columns |
+| Channel features may only use the past | `add_channel_history_features` ([src/features.py](src/features.py)): a video sees only its channel's earlier videos **whose stats had already been recorded** (end of their stats day) when it went live. Verified against a brute-force check |
+| One row per video | The Kaggle file repeats a video on every day it trends (40,949 rows → **6,351 videos**); the loader keeps one row each, so no video is on both sides of the split |
+| The model is judged on the future | Time-based split: earliest 80% of videos train (→ 2018-03-28), latest 20% test (2018-03-28 → 2018-06-14) |
+| The label must not drift or leak | View counts are last-trending-day snapshots, and from March 2018 videos stayed on the list ~2× longer (median views up 4–5×). So viral = top 25% **within the trending month**, computed separately inside train and test |
+| No tuning on the test set | Model selection, XGBoost hyperparameters and the decision threshold all come from `TimeSeriesSplit` CV inside the training period |
+
+> **Methodology history.** v1 computed channel averages over the whole dataset (a video's own
+> views leaked into its features; reported AUC 0.771). v2 fit them on a random training split
+> (AUC 0.622; training rows still saw their own views). v3 added causal as-of history and a time
+> split on synthetic data (AUC 0.712 ≈ category baseline, by construction of the generator).
+> v4 (current) runs on the real Kaggle data with a drift-free cohort target. Full story:
+> [the project handbook](YouTube_Engagement_Viral_Prediction_Handbook.md).
 
 ---
 
-## 📋 Key Findings
+## 📋 Key Findings (real data)
 
 | Finding | Result |
 |---|---|
-| Top category by views | Music (median 5.8M — 2.4× platform median) |
-| Does publish time matter? | No — Mann-Whitney p = 0.71 (not significant) |
-| Category engagement difference | Yes — Kruskal-Wallis H = 4,757, p < 0.001 |
-| #1 predictor of virality | Channel's historical average views (SHAP) — still the top signal after removing leakage, though with far less weight than the earlier inflated result implied |
-| A/B test: power vs regular creator | Bootstrap 95% CI spans zero — not significant |
+| #1 predictor | The channel's past average views (SHAP 1.03 — ~6× the next feature) |
+| Category | Music has the highest viral rate (45%), News & Politics the lowest (8%); category alone gives AUC 0.67 |
+| Prolific ≠ viral | Channels with ≥ 5 earlier trending videos are viral **less** often: 22.0% vs 26.5% (95% CI −6.7 to −2.2 pts, χ² p = 0.0001) — shows and news outlets post many mid-sized videos |
+| Publish hour | Viral rate differs by hour (χ² p = 0.0001), highest around 05:00 UTC (US evening); the classic 14–17 UTC "peak window" gives no view advantage (p = 0.83) |
+| Tags | Weak positive effect: ρ = 0.05 (p < 0.001); viral rate 22% with ≤ 15 tags vs 28% with 21+; strongest in Sports (ρ = 0.34) |
+| Time to trend | Fast in every category: median 1–3 days, 92–98% within a week |
+| Data drift | Median final views rose 4–5× from March 2018 as videos stayed on the list longer — the reason for the monthly cohort target |
+| Business value | The top 5% of videos by score are viral at 68% precision — **2.7× random**; top 10%: 58% (2.3×) |
+
+---
+
+## 🤖 ML Models
+
+Test = latest 20% of videos (1,270); CV = `TimeSeriesSplit(5)` within the training period (5,081).
+
+| Model | Test AUC | Test AP | CV AUC |
+|---|---|---|---|
+| Logistic Regression (one-hot category + scaling, in a Pipeline) | 0.7528 | 0.496 | 0.734 ± 0.048 |
+| Random Forest | 0.7492 | 0.493 | 0.746 ± 0.025 |
+| **XGBoost (deployed)** | 0.7401 | 0.481 | **0.753 ± 0.025** |
+| Category-rate baseline | 0.6729 | — | — |
+
+XGBoost is selected by CV, the pre-declared criterion; the three test AUCs are within noise of
+each other on 1,270 videos. Its settings (`max_depth=2`, 200 trees, learning rate 0.03) come from
+a small grid scored only with training-period CV.
+
+| Decision threshold | Precision | Recall | F1 |
+|---|---|---|---|
+| 0.50 (default) | 0.426 | 0.520 | 0.468 |
+| **0.29 (tuned on out-of-fold training predictions)** | 0.357 | 0.856 | **0.504** |
+
+---
+
+## 📊 Tableau Dashboard
+
+**Workbook:** [`tableau/youtube_engagement_dashboard.twb`](tableau/youtube_engagement_dashboard.twb),
+data source [`tableau/youtube_engagement.hyper`](tableau/youtube_engagement.hyper) (or the CSVs in `tableau/`).
+Step-by-step build instructions, colours, and layout: [`tableau/TABLEAU_GUIDE.md`](tableau/TABLEAU_GUIDE.md).
+A Tableau Public link has not been published yet.
+
+| Chart | Type | Insight |
+|---|---|---|
+| KPI Tiles | Big number cards | Total videos · Avg views · Engagement rate · Viral rate |
+| Category Breakdown | Treemap | Categories sized + coloured by views |
+| Views vs Engagement | Scatter plot | High views ≠ high engagement |
+| Weekly Trends | Dual-axis line + bar | New trending videos and avg views per week |
+| Publish Window | Heatmap | Day × hour grid coloured by viral rate |
+| Category Summary | Highlight table | All metrics, all categories, colour-coded |
+| Creator Tiers | Bar + reference line | Top Tier vs Long Tail channels vs platform average |
+
+The Tableau and SQL tables are **descriptive** (whole-period channel totals), built by one shared
+function, [`src/bi.py`](src/bi.py). They are never used for training.
 
 ---
 
@@ -61,50 +100,47 @@ Predicts whether a YouTube video will go viral (reach the top 25% of views) usin
 
 ```
 youtube_engagement/
+├── data_loader.py              ← Kaggle downloader + loader (load_kaggle_dataset) + synthetic fallback generator
+├── requirements.txt
+├── YouTube_Engagement_Viral_Prediction_Handbook.md  ← Full project handbook & change log
 │
-├── data_loader.py              ← Data generator (calibrated to real Kaggle stats)
-├── requirements.txt            ← All Python dependencies
+├── notebooks/
+│   ├── 01_eda.ipynb                  ← Distributions, categories, statistical tests
+│   ├── 02_content_nlp_analysis.ipynb ← Tags, tag proxies, mutual information
+│   ├── 03_time_series_analysis.ipynb ← Time-to-trend, weekly trends, drift, seasonality
+│   └── 04_ml_pipeline.ipynb          ← Runs src/train.py's pipeline + SHAP, A/B test, business impact
 │
-├── notebooks/                  ← 4 Jupyter notebooks
-│   ├── 01_eda.ipynb                 ← Exploratory data analysis
-│   ├── 02_content_nlp_analysis.ipynb← Tag & NLP feature analysis
-│   ├── 03_time_series_analysis.ipynb← Trend decay & seasonality
-│   └── 04_ml_pipeline.ipynb         ← Full ML pipeline + SHAP + A/B test
+├── src/
+│   ├── config.py      ← Paths, features, hyperparameters, settings
+│   ├── features.py    ← Feature engineering, as-of channel history, cohort target, time split
+│   ├── train.py       ← Training pipeline (run_pipeline / save_artifacts) — sole writer of the summary
+│   ├── predict.py     ← ViralPredictor inference class
+│   └── bi.py          ← Shared descriptive table for SQL + Tableau
 │
-├── src/                        ← Production Python package
-│   ├── config.py               ← Central config (paths, hyperparameters, features)
-│   ├── features.py             ← All feature engineering logic
-│   ├── train.py                ← Standalone training script
-│   └── predict.py              ← ViralPredictor inference class
-│
-├── api/
-│   └── server.py               ← FastAPI REST API for live predictions
-│
-├── tests/
-│   └── test_pipeline.py        ← 34 unit & integration tests (all passing)
-│
-├── tableau/
-│   ├── youtube_engagement.hyper          ← Open this in Tableau Desktop
-│   ├── youtube_engagement_dashboard.twb  ← Full workbook with charts
-│   ├── youtube_trending_tableau.csv      ← Full fact table (backup CSV)
-│   ├── summary_by_category.csv           ← Pre-aggregated category KPIs
-│   ├── summary_weekly.csv                ← Pre-aggregated weekly time series
-│   ├── summary_by_creator_tier.csv       ← Pre-aggregated creator tier KPIs
-│   ├── summary_hour_weekday.csv          ← Pre-aggregated hour × weekday matrix
-│   ├── build_hyper_extract.py            ← Script to regenerate extract
-│   └── TABLEAU_GUIDE.md                  ← Step-by-step dashboard building guide
+├── api/server.py      ← FastAPI REST API
+├── tests/test_pipeline.py  ← 56 hermetic tests (all passing)
 │
 ├── sql/
-│   └── metrics.sql             ← 8 production SQL queries
+│   ├── metrics.sql         ← 11 SQLite queries (window functions, exact medians)
+│   └── build_database.py   ← Builds data/youtube_trending.db and runs every query
+│
+├── tableau/
+│   ├── youtube_engagement.hyper, youtube_engagement_dashboard.twb
+│   ├── youtube_trending_tableau.csv + 4 summary_*.csv
+│   ├── build_hyper_extract.py
+│   └── TABLEAU_GUIDE.md
 │
 ├── data/
-│   ├── youtube_trending.csv
-│   ├── shap_importance.csv
-│   ├── category_stats.csv
-│   └── pipeline_summary.json
+│   ├── USvideos.csv, US_category_id.json  ← Real Kaggle US data (primary source)
+│   ├── youtube_trending.csv     ← Synthetic fallback (used only if the Kaggle file is absent; also used by the tests)
+│   ├── pipeline_summary.json    ← Metrics, threshold and settings from the last training run
+│   └── shap_importance.csv
 │
-└── outputs/
-    └── *.png                   ← 22 plots generated by the 4 notebooks
+├── models/
+│   ├── xgboost_viral.json
+│   └── label_encoder.pkl
+│
+└── outputs/*.png      ← 22 charts generated by the notebooks
 ```
 
 ---
@@ -112,64 +148,56 @@ youtube_engagement/
 ## 🚀 Quick Start
 
 ```bash
-# 1. Install dependencies
 pip install -r requirements.txt
 
-# 2. Run the full ML pipeline (trains model, saves to models/)
-python src/train.py
+python data_loader.py --kaggle     # download the real Kaggle US files into data/ (already included)
+python src/train.py                # train, evaluate, save model + summary
+pytest tests/ -v                   # 56 tests
 
-# 3. Run individual notebooks
-jupyter notebook notebooks/01_eda.ipynb
+uvicorn api.server:app --reload --port 8000   # API docs at http://localhost:8000/docs
 
-# 4. Start the prediction API
-uvicorn api.server:app --reload --port 8000
-# API docs → http://localhost:8000/docs
+python sql/build_database.py --run     # build SQLite DB and run every query
+python tableau/build_hyper_extract.py  # rebuild Tableau CSVs + .hyper
 
-# 5. Run tests
-pytest tests/ -v
-
-# 6. Rebuild the Tableau extract (if you change the data)
-python tableau/build_hyper_extract.py
+jupyter notebook notebooks/            # notebooks 01 → 04
 ```
 
----
+### API example
 
-## 🤖 ML Models
+```bash
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" \
+  -d '{"category": "Music", "tag_count": 20, "publish_hour": 15, "publish_weekday": 2,
+       "channel_trending_count": 8, "channel_avg_views": 2500000, "channel_avg_engagement": 0.05}'
+```
 
-Logistic Regression is trained on standardized features (fit on the training split
-only); Random Forest and XGBoost are tree-based and scale-invariant, so they use the
-raw feature matrix.
-
-| Model | Test AUC | 5-Fold CV | AP Score |
-|---|---|---|---|
-| Logistic Regression | 0.5184 | 0.5254 ± 0.005 | 0.259 |
-| Random Forest | 0.6141 | 0.6117 ± 0.010 | 0.332 |
-| **XGBoost** | **0.6223** | **0.6172 ± 0.006** | **0.329** |
-
-**Top 5 features (SHAP):**
-1. `channel_avg_views` — creator authority remains the top signal even leak-free
-2. `category_encoded` — content category matters almost as much
-3. `channel_trending_count` — repeat trending history
-4. `tag_count` — modest content metadata signal
-5. `is_power_creator` — 5+ prior trending videos
+`is_weekend`, `is_peak_hour` and `is_power_creator` are derived by the server from the hour,
+weekday and trending count. A new channel (`channel_trending_count = 0`) automatically gets the
+platform-average fallback used in training. `GET /model/info` returns the metrics, threshold,
+valid categories (16) and feature importance.
 
 ---
 
 ## 📦 Dataset
 
-Calibrated to the real **Kaggle YouTube Trending Video Statistics** dataset (`datasnaek/youtube-new`) — 40,500 records, 12 categories, Nov 2017 – Jun 2018, US region.
+**Kaggle — Trending YouTube Video Statistics** (`datasnaek/youtube-new`), US region: 40,949 daily
+trending rows for 6,351 unique videos from 2,198 channels, 16 categories, collected
+Nov 2017 – Jun 2018. `python data_loader.py --kaggle` downloads the public archive from Kaggle's
+official endpoint and extracts the US files.
 
-**To use the actual Kaggle dataset:**
-1. Download `USvideos.csv` and `US_category_id.json` from [kaggle.com/datasets/datasnaek/youtube-new](https://www.kaggle.com/datasets/datasnaek/youtube-new)
-2. Place both files in `data/`
-3. In `notebooks/01_eda.ipynb`, uncomment **Option B** in the first code cell
-4. All downstream code (notebooks, training, Tableau export) runs unchanged
+The loader keeps **one row per video** (its final stats), records the first trending day as
+`trending_date` and the day those stats were taken as `stats_date` (so channel history only counts
+stats once they were observable), and counts tags from the `tags` column.
+
+If the Kaggle files are absent, every script falls back to a **synthetic dataset** calibrated to
+the Kaggle distributions (`python data_loader.py`). Its views depend on category only, so it is
+useful for testing the pipeline, not for findings.
 
 ---
 
 ## 🛠 Tech Stack
 
-Python · XGBoost · SHAP · Scikit-learn · SciPy · FastAPI · SQLite · Tableau Desktop · Jupyter
+Python · pandas · scikit-learn · XGBoost · SHAP · SciPy · statsmodels · FastAPI · Pydantic ·
+pytest · SQLite · Tableau (Hyper API) · Jupyter
 
 ---
 

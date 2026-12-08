@@ -11,36 +11,41 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # ── Paths ─────────────────────────────────────────────────────────────────
-DATA_DIR    = ROOT / "data"
-OUTPUT_DIR  = ROOT / "outputs"
-MODEL_DIR   = ROOT / "models"
-NOTEBOOK_DIR= ROOT / "notebooks"
+DATA_DIR   = ROOT / "data"
+OUTPUT_DIR = ROOT / "outputs"
+MODEL_DIR  = ROOT / "models"
 
 DATA_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 MODEL_DIR.mkdir(exist_ok=True)
 
-RAW_CSV     = DATA_DIR / "youtube_trending.csv"
-KAGGLE_CSV  = DATA_DIR / "USvideos.csv"          # Real Kaggle file (drop-in)
-KAGGLE_JSON = DATA_DIR / "US_category_id.json"   # Real Kaggle category map
+RAW_CSV      = DATA_DIR / "youtube_trending.csv"
+KAGGLE_CSV   = DATA_DIR / "USvideos.csv"            # Real Kaggle file (drop-in)
+KAGGLE_JSON  = DATA_DIR / "US_category_id.json"     # Real Kaggle category map
+SUMMARY_PATH = DATA_DIR / "pipeline_summary.json"
+SHAP_PATH    = DATA_DIR / "shap_importance.csv"
+SQLITE_PATH  = DATA_DIR / "youtube_trending.db"     # built by sql/build_database.py
 
-MODEL_PATH  = MODEL_DIR / "xgboost_viral.json"
-SCALER_PATH = MODEL_DIR / "scaler.pkl"
-LE_PATH     = MODEL_DIR / "label_encoder.pkl"
+MODEL_PATH = MODEL_DIR / "xgboost_viral.json"
+LE_PATH    = MODEL_DIR / "label_encoder.pkl"
 
-# ── Dataset parameters ────────────────────────────────────────────────────
-RANDOM_SEED  = 42
-N_ROWS       = 40_500
-TEST_SIZE    = 0.20
-VIRAL_QUANTILE = 0.75        # Top 25% by views = "viral"
+# ── Dataset / evaluation parameters ───────────────────────────────────────
+RANDOM_SEED    = 42
+N_ROWS         = 40_500
+TEST_SIZE      = 0.20   # the most recent 20% of videos (time-based split)
+VIRAL_QUANTILE = 0.75   # top 25% by views (cutoff learned on the training period)
+CV_SPLITS      = 5      # TimeSeriesSplit folds inside the training period
 
 # ── Feature groups ────────────────────────────────────────────────────────
-# Pre-publish features: available BEFORE a video goes live (zero leakage)
+# Pre-publish features: known BEFORE a video goes live. The four channel
+# features are computed only from the channel's videos published strictly
+# earlier (see src/features.py::add_channel_history_features).
 PRE_PUBLISH_FEATURES = [
     "tag_count",
     "publish_hour",
     "publish_weekday",
-    "publish_month",
+    # publish_month is deliberately excluded: the data covers < 1 year, so with a
+    # time-based split the test months (e.g. June) never appear in training.
     "is_weekend",
     "is_peak_hour",
     "has_no_comments",
@@ -52,7 +57,7 @@ PRE_PUBLISH_FEATURES = [
     "category_encoded",
 ]
 
-# Post-publish features: available after the video is live (for EDA only)
+# Post-publish features: only known after the video is live (EDA only)
 POST_PUBLISH_FEATURES = [
     "log_views", "log_likes", "log_comments",
     "like_ratio", "dislike_ratio", "comment_ratio",
@@ -60,21 +65,24 @@ POST_PUBLISH_FEATURES = [
     "like_dislike_ratio",
 ]
 
-# NLP features (generated in notebook 02)
+# Tag-derived proxy features (notebook 02 only; NOT model inputs)
 NLP_FEATURES = [
-    "tag_diversity_score",
-    "tag_avg_length",
-    "has_brand_tags",
+    "tag_count",
     "tag_count_log",
+    "tag_avg_length",
+    "tag_diversity_score",
+    "has_brand_tags",
 ]
 
-ALL_FEATURES = PRE_PUBLISH_FEATURES + NLP_FEATURES
-
 # ── Model hyperparameters ─────────────────────────────────────────────────
+# XGBoost settings chosen by a small grid (max_depth 2-4, min_child_weight
+# 1/20/50, 200/400 trees) scored ONLY with TimeSeriesSplit CV on the training
+# period of the real Kaggle data; shallow trees did best (CV AUC 0.753).
 XGBOOST_PARAMS = {
-    "n_estimators":     300,
+    "n_estimators":     200,
     "learning_rate":    0.03,
-    "max_depth":        5,
+    "max_depth":        2,
+    "min_child_weight": 1,
     "subsample":        0.8,
     "colsample_bytree": 0.8,
     "eval_metric":      "auc",
@@ -90,25 +98,28 @@ RF_PARAMS = {
 }
 
 LR_PARAMS = {
-    "C":        0.1,
-    "max_iter": 500,
+    "C":            0.1,
+    "max_iter":     500,
     "random_state": RANDOM_SEED,
 }
 
+# The model saved to MODEL_PATH and served by the API. XGBoost is kept even when
+# another model edges it on CV (differences are within one CV std): it handles
+# non-linear interactions on real data, needs no scaling, and has exact SHAP values.
+DEPLOYED_MODEL = "XGBoost"
+
 # ── Thresholds ────────────────────────────────────────────────────────────
-VIRAL_SCORE_THRESHOLD  = 0.50   # Probability cutoff for "viral" prediction
-HIGH_ENGAGEMENT_THRESHOLD = 0.05  # Engagement rate above 5% = high engagement
-POWER_CREATOR_MIN_VIDEOS  = 5     # Minimum trending appearances = power creator
+DEFAULT_DECISION_THRESHOLD = 0.50   # fallback if no tuned threshold has been saved
+PEAK_HOURS_UTC             = (14, 17)
+POWER_CREATOR_MIN_VIDEOS   = 5      # earlier trending videos needed to count as a power creator
 
 # ── Visualization ─────────────────────────────────────────────────────────
-PLOT_DPI    = 150
-PLOT_STYLE  = "dark"
-YT_RED      = "#FF0000"
-PALETTE     = [
+YT_RED  = "#FF0000"
+PALETTE = [
     "#FF0000", "#FF4444", "#FF6B6B", "#FF8888", "#FF9999", "#FFAAAA",
     "#FFBBBB", "#FFCCCC", "#888888", "#999999", "#aaaaaa", "#bbbbbb",
 ]
-DARK_BG     = {
+DARK_BG = {
     "figure.facecolor": "#0f0f0f",
     "axes.facecolor":   "#1a1a1a",
     "axes.edgecolor":   "#333333",

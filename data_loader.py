@@ -13,29 +13,40 @@ using parameters derived from:
 5. YouTube Creator Academy watch time distributions
 6. Peer-reviewed analysis of the actual Kaggle dataset (40k+ real videos)
 
-The schema exactly matches the real Kaggle YouTube Trending dataset:
-video_id, title, channel_title, category_id, category, publish_time,
-trending_date, tags, views, likes, dislikes, comment_count,
-thumbnail_link, comments_disabled, ratings_disabled, video_error_or_removed,
-description
+Output schema (13 raw columns — the same schema load_kaggle_dataset() produces
+from the real data, so everything downstream works on either source):
 
-PLUS engineered features used in this analysis pipeline.
+    video_id, channel_title, category, publish_time, trending_date,
+    views, likes, dislikes, comment_count, tag_count,
+    comments_disabled, ratings_disabled, video_error_or_removed
 
 Source for real dataset: https://www.kaggle.com/datasets/datasnaek/youtube-new
-(US region, 40,881 rows, Nov 2017 – Jun 2018)
+(US region, 40,949 trending rows for ~6,350 unique videos, Nov 2017 – Jun 2018)
 
-NOTE: To use the actual dataset, replace generate_dataset() with:
-    df = pd.read_csv('data/USvideos.csv')
-    df_cat = load_category_json('data/US_category_id.json')
-    (see notebooks/engagement_analysis.ipynb Section 0)
+To use the actual dataset, run `python data_loader.py --kaggle` (downloads the
+public archive from Kaggle and extracts USvideos.csv + US_category_id.json into
+data/); src/train.py then calls load_kaggle_dataset() automatically.
+
+Known gap vs. real YouTube data: views are drawn from the category only, so
+there is no built-in "channel quality" effect.
 """
+
+import json
+import hashlib
+import warnings
+from datetime import timedelta, datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from datetime import timedelta, datetime
-import hashlib
-import warnings
+
 warnings.filterwarnings('ignore')
+
+RAW_COLUMNS = [
+    "video_id", "channel_title", "category", "publish_time", "trending_date",
+    "views", "likes", "dislikes", "comment_count", "tag_count",
+    "comments_disabled", "ratings_disabled", "video_error_or_removed",
+]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Real-world grounded parameters
@@ -181,9 +192,12 @@ def generate_dataset(n_rows: int = N_ROWS, seed: int = RANDOM_SEED) -> pd.DataFr
     Statistical properties are calibrated to match the real Kaggle
     YouTube Trending Video Statistics dataset (USvideos.csv).
 
-    To use the ACTUAL dataset instead:
-        df = pd.read_csv('data/USvideos.csv')
-        # Then run feature engineering below
+    Views depend on the category only (no channel or timing effect), so
+    category is the one genuine predictive signal in this data.
+
+    To use the ACTUAL dataset instead, put USvideos.csv and
+    US_category_id.json in data/: src/train.py:load_data() then calls
+    load_kaggle_dataset() automatically.
     """
     rng = np.random.default_rng(seed)
 
@@ -291,22 +305,115 @@ def generate_dataset(n_rows: int = N_ROWS, seed: int = RANDOM_SEED) -> pd.DataFr
 
     df["publish_time"] = pd.to_datetime(df["publish_time"])
 
-    return df
+    return df[RAW_COLUMNS]
+
+
+def _to_bool(series: pd.Series) -> pd.Series:
+    """Kaggle stores flags as True/False or as the strings 'True'/'False'."""
+    if series.dtype == bool:
+        return series
+    return series.astype(str).str.strip().str.lower().isin(["true", "1"])
+
+
+def load_kaggle_dataset(csv_path, category_json_path=None) -> pd.DataFrame:
+    """
+    Load the real Kaggle USvideos.csv and normalise it to RAW_COLUMNS.
+
+    - The Kaggle file has one row per video PER TRENDING DAY, so the same
+      video appears many times. Keeping duplicates would put the same video
+      on both sides of a train/test split, so this keeps ONE row per video:
+      its final appearance (latest stats), with `trending_date` set to the
+      FIRST day it trended (so days-to-trend is measured correctly) and an
+      extra `stats_date` column = the day those final stats were recorded.
+      Channel-history features use `stats_date` so a video's views only count
+      as "known" after they were actually observed.
+    - `tag_count` is derived from the pipe-separated `tags` column
+      ("[none]" means zero tags).
+    - `category` is mapped from `category_id` using US_category_id.json when
+      given; otherwise it is "Category <id>".
+    """
+    raw = pd.read_csv(csv_path)
+    required = {"video_id", "trending_date", "channel_title", "category_id",
+                "publish_time", "tags", "views", "likes", "dislikes", "comment_count"}
+    missing = required - set(raw.columns)
+    if missing:
+        raise ValueError(f"{csv_path} is missing Kaggle columns: {sorted(missing)}")
+
+    raw["_trending_dt"] = pd.to_datetime(raw["trending_date"], format="%y.%d.%m", errors="coerce")
+    raw = raw.sort_values(["video_id", "_trending_dt", "views"], kind="mergesort")
+    first_trend = raw.groupby("video_id")["trending_date"].first()
+    df = raw.drop_duplicates("video_id", keep="last").copy()
+    df["stats_date"] = df["trending_date"]            # day the kept stats were recorded
+    df["trending_date"] = df["video_id"].map(first_trend)
+
+    tags = df["tags"].fillna("[none]").astype(str).str.strip()
+    df["tag_count"] = np.where(tags.isin(["[none]", ""]), 0, tags.str.count(r"\|") + 1).astype(int)
+
+    if category_json_path is not None and Path(category_json_path).exists():
+        with open(category_json_path, encoding="utf-8") as f:
+            items = json.load(f)["items"]
+        cat_map = {int(x["id"]): x["snippet"]["title"] for x in items}
+        df["category"] = df["category_id"].astype(int).map(cat_map)
+    else:
+        df["category"] = "Category " + df["category_id"].astype(str)
+    df["category"] = df["category"].fillna("Unknown")
+
+    for col in ["comments_disabled", "ratings_disabled", "video_error_or_removed"]:
+        df[col] = _to_bool(df[col]) if col in df.columns else False
+
+    df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
+    for col in ["views", "likes", "dislikes", "comment_count"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(np.int64)
+
+    df = df.dropna(subset=["publish_time"])
+    return df[RAW_COLUMNS + ["stats_date"]].reset_index(drop=True)
+
+
+KAGGLE_DOWNLOAD_URL = "https://www.kaggle.com/api/v1/datasets/download/datasnaek/youtube-new"
+KAGGLE_US_FILES = ("USvideos.csv", "US_category_id.json")
+
+
+def download_kaggle_us(data_dir=None, url: str = KAGGLE_DOWNLOAD_URL) -> list:
+    """
+    Download the public Kaggle archive (~200 MB, all countries) from Kaggle's
+    official download endpoint and extract ONLY the US files into data/.
+    Returns the written paths.
+    """
+    import tempfile
+    import urllib.request
+    import zipfile
+
+    data_dir = Path(data_dir) if data_dir else Path(__file__).resolve().parent / "data"
+    data_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "youtube-new.zip"
+        print(f"Downloading {url} ...")
+        urllib.request.urlretrieve(url, archive)
+        with zipfile.ZipFile(archive) as z:
+            written = []
+            for name in KAGGLE_US_FILES:
+                target = data_dir / name
+                target.write_bytes(z.read(name))
+                written.append(target)
+                print(f"  wrote {target} ({target.stat().st_size:,} bytes)")
+    return written
 
 
 if __name__ == "__main__":
-    import os
-    os.makedirs("data", exist_ok=True)
+    import sys
+    if "--kaggle" in sys.argv:
+        download_kaggle_us()
+        sys.exit(0)
+
+    out_path = Path(__file__).resolve().parent / "data" / "youtube_trending.csv"
+    out_path.parent.mkdir(exist_ok=True)
     print("Generating research-grounded YouTube trending dataset...")
     df = generate_dataset()
-    # Save RAW columns only — all derived features (ratios, temporal signals,
-    # channel authority stats, target) are computed downstream by
-    # src/features.py, which must see the train/test split before deriving
-    # any channel-level aggregate. Baking those into this CSV previously
-    # caused channel_avg_views to leak each row's own `views` into itself
-    # (see src/features.py::compute_channel_stats for the fix).
-    df.to_csv("data/youtube_trending.csv", index=False)
-    print(f"Dataset saved: {df.shape[0]:,} rows × {df.shape[1]} columns")
+    # Save RAW columns only. All derived features (ratios, timing, channel
+    # history, target) are computed downstream by src/features.py, so
+    # nothing split- or history-dependent is ever baked into this file.
+    df.to_csv(out_path, index=False)
+    print(f"Dataset saved to {out_path}: {df.shape[0]:,} rows x {df.shape[1]} columns")
     print("\nColumn summary:")
     print(df.dtypes)
     print("\nSample stats:")

@@ -1,48 +1,65 @@
 """
 features.py — Feature Engineering Module
 ==========================================
-All feature engineering logic in one place.
-Used by notebooks, training scripts, and the API.
+All feature engineering logic in one place. Used by the training script,
+the notebooks, the SQL/Tableau builders, and (indirectly) the API.
 
 Usage:
-    from src.features import engineer_features, build_nlp_features
-    df = engineer_features(raw_df)
+    from src.features import (
+        engineer_features, add_channel_history_features, add_target, time_split,
+    )
+    df, le = engineer_features(raw_df)
+    df = add_channel_history_features(df)
+    train, test = time_split(df, test_size=0.2)
+    train, threshold = add_target(train)            # cutoff learned on train
+    test, _ = add_target(test, threshold=threshold) # same cutoff applied to test
 """
+
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
-import re
-import sys
-from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# ── Core engagement feature engineering ──────────────────────────────────
+from src.config import PEAK_HOURS_UTC, POWER_CREATOR_MIN_VIDEOS
 
-def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
+
+# ── Core per-row feature engineering ──────────────────────────────────────
+
+def engineer_features(df: pd.DataFrame):
     """
-    Compute all derived features from raw YouTube trending data.
-    Designed to work with both the calibrated dataset and real Kaggle CSV.
+    Compute every feature that needs only the row itself.
+
+    Works with both the synthetic dataset and the real Kaggle data (after
+    data_loader.load_kaggle_dataset has normalised it to the same schema).
+
+    Channel-level features are deliberately NOT computed here; see
+    add_channel_history_features (model use) and add_channel_period_stats
+    (descriptive BI/EDA use).
+
+    Returns (df, fitted LabelEncoder for `category`).
     """
     df = df.copy()
 
-    # ── Safety: ensure required columns exist ──────────────────────────
     required = ["views", "likes", "dislikes", "comment_count",
                 "tag_count", "publish_time", "channel_title", "category"]
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(f"Missing required columns: {missing}")
 
-    # ── Engagement ratios ─────────────────────────────────────────────
-    df["like_ratio"]        = df["likes"]         / (df["views"] + 1)
-    df["dislike_ratio"]     = df["dislikes"]       / (df["views"] + 1)
-    df["comment_ratio"]     = df["comment_count"]  / (df["views"] + 1)
-    df["like_dislike_ratio"]= df["likes"]          / (df["dislikes"] + 1)
+    # ── Engagement ratios (post-publish → EDA only) ───────────────────
+    df["like_ratio"]         = df["likes"]         / (df["views"] + 1)
+    df["dislike_ratio"]      = df["dislikes"]      / (df["views"] + 1)
+    df["comment_ratio"]      = df["comment_count"] / (df["views"] + 1)
+    df["like_dislike_ratio"] = df["likes"]         / (df["dislikes"] + 1)
 
     # Industry-standard engagement rate: (likes + comments) / views
-    df["engagement_rate"]   = (df["likes"] + df["comment_count"]) / (df["views"] + 1)
+    df["engagement_rate"] = (df["likes"] + df["comment_count"]) / (df["views"] + 1)
 
-    # Virality index: weighted composite (EDA only — not used as model input)
+    # Virality index: weighted composite (EDA only — not a model input)
     df["virality_index"] = (
         0.5 * df["like_ratio"] +
         0.3 * df["comment_ratio"] +
@@ -55,22 +72,16 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     df["log_comments"] = np.log1p(df["comment_count"])
 
     # ── Temporal features ─────────────────────────────────────────────
-    df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
+    df["publish_time"]    = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
     df["publish_hour"]    = df["publish_time"].dt.hour
     df["publish_weekday"] = df["publish_time"].dt.dayofweek
     df["publish_month"]   = df["publish_time"].dt.month
     df["is_weekend"]      = (df["publish_weekday"] >= 5).astype(int)
-    df["is_peak_hour"]    = df["publish_hour"].between(14, 17).astype(int)
+    df["is_peak_hour"]    = df["publish_hour"].between(*PEAK_HOURS_UTC).astype(int)
 
     # ── Content flags ─────────────────────────────────────────────────
     df["has_no_comments"] = df.get("comments_disabled", pd.Series(False, index=df.index)).astype(int)
     df["has_no_ratings"]  = df.get("ratings_disabled",  pd.Series(False, index=df.index)).astype(int)
-
-    # NOTE: channel-level authority features (channel_avg_views, channel_avg_engagement,
-    # channel_trending_count, is_power_creator) are intentionally NOT computed here.
-    # They must be derived only from training-set rows (see compute_channel_stats /
-    # apply_channel_stats below) — computing them on the full dataset before a
-    # train/test split would leak each row's own views into its own features.
 
     # ── Category encoding ─────────────────────────────────────────────
     le = LabelEncoder()
@@ -87,49 +98,125 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     return df, le
 
 
-def compute_channel_stats(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Compute per-channel authority stats (avg views, avg engagement, trending
-    count) from the given rows ONLY.
+# ── Channel features ──────────────────────────────────────────────────────
 
-    Call this on the TRAINING split alone, never on the full dataset — a
-    channel's stats must not be built from the same row(s) whose target
-    they'll be used to predict, or the row's own `views` leaks straight
-    into its own feature (channel_avg_views == views for a channel that
-    appears only once, which is leakage of the target itself).
+def _stats_observed_time(df: pd.DataFrame) -> pd.Series:
     """
-    return df.groupby("channel_title").agg(
-        channel_trending_count=("channel_title", "count"),
-        channel_avg_views=("views", "mean"),
-        channel_avg_engagement=("engagement_rate", "mean"),
-    ).reset_index()
+    When each row's views/likes/comments became KNOWN.
+
+    The counts are a snapshot taken on a trending day, not at publish time.
+    Uses `stats_date` (the day the counts were recorded, Kaggle loader) if
+    present, else `trending_date`; both are "yy.dd.mm" days, so the snapshot
+    is treated as available from the END of that day. Never earlier than the
+    video's own publish time. Without either column, falls back to publish_time.
+    """
+    pub = df["publish_time"]
+    col = "stats_date" if "stats_date" in df.columns else (
+          "trending_date" if "trending_date" in df.columns else None)
+    if col is None:
+        return pub
+    day = pd.to_datetime(df[col], format="%y.%d.%m", errors="coerce").dt.tz_localize("UTC")
+    obs = day + pd.Timedelta(days=1)
+    return obs.where(obs > pub, pub).fillna(pub)
 
 
-def apply_channel_stats(df: pd.DataFrame, channel_stats: pd.DataFrame) -> pd.DataFrame:
+def _asof_totals(queries: pd.DataFrame, events: pd.DataFrame, by=None) -> pd.DataFrame:
     """
-    Merge previously-computed channel stats onto df (e.g. apply train-set
-    stats to both the train and test splits). Channels not present in
-    `channel_stats` (unseen at fit time) fall back to the global average
-    across known channels, with a trending_count of 1 (never-seen creator).
+    For each query time, totals (_n, _v, _e) over events observed STRICTLY
+    before it (optionally within the same `by` group). Returns columns
+    _n, _v, _e aligned to `queries` row order.
     """
-    from src.config import POWER_CREATOR_MIN_VIDEOS
+    keys = [by] if by else []
+    ev = (events.groupby(keys + ["_obs"]).agg(_n=("_n", "sum"), _v=("_v", "sum"), _e=("_e", "sum"))
+                .reset_index().sort_values("_obs"))
+    if by:
+        ev[["_n", "_v", "_e"]] = ev.groupby(by)[["_n", "_v", "_e"]].cumsum()
+    else:
+        ev[["_n", "_v", "_e"]] = ev[["_n", "_v", "_e"]].cumsum()
+    q = queries.sort_values("_pub")
+    out = pd.merge_asof(q, ev, left_on="_pub", right_on="_obs", by=by,
+                        direction="backward", allow_exact_matches=False)
+    out.index = q.index
+    return out.loc[queries.index, ["_n", "_v", "_e"]].fillna(0)
 
+
+def add_channel_history_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add the four channel-authority MODEL features using only what was KNOWN
+    when each video was published:
+
+        channel_trending_count   earlier trending videos of the channel
+        channel_avg_views        mean views of those videos
+        channel_avg_engagement   mean engagement rate of those videos
+        is_power_creator         channel_trending_count >= POWER_CREATOR_MIN_VIDEOS
+
+    "Earlier" means the other video's stats had already been observed
+    (end of its trending/stats day, see _stats_observed_time) STRICTLY before
+    this video's publish_time. So a video never sees its own outcome, any
+    later video, or a slightly older video whose view count was only recorded
+    after this one went live. This is leak-free however the data is split.
+
+    Videos with no channel history get the platform-wide mean of everything
+    observed before their publish time (also causal); if nothing at all was
+    observed yet, 0. `channel_trending_count == 0` marks rows with no history.
+
+    Requires `engagement_rate` (run engineer_features first).
+    """
     df = df.copy()
-    df = df.merge(channel_stats, on="channel_title", how="left")
+    df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
+    for col in ["channel_trending_count", "channel_avg_views",
+                "channel_avg_engagement", "is_power_creator"]:
+        if col in df.columns:
+            df = df.drop(columns=col)
 
-    fallback_views      = channel_stats["channel_avg_views"].mean()
-    fallback_engagement = channel_stats["channel_avg_engagement"].mean()
+    events = pd.DataFrame({
+        "channel_title": df["channel_title"].values,
+        "_obs": _stats_observed_time(df).values,
+        "_n": 1, "_v": df["views"].astype(float).values,
+        "_e": df["engagement_rate"].astype(float).values,
+    })
+    queries = pd.DataFrame({"channel_title": df["channel_title"].values,
+                            "_pub": df["publish_time"].values})
 
-    df["channel_trending_count"] = df["channel_trending_count"].fillna(1)
-    df["channel_avg_views"]      = df["channel_avg_views"].fillna(fallback_views)
-    df["channel_avg_engagement"] = df["channel_avg_engagement"].fillna(fallback_engagement)
+    chan = _asof_totals(queries, events, by="channel_title")
+    plat = _asof_totals(queries[["_pub"]], events.drop(columns="channel_title"))
 
-    df["is_power_creator"] = (
-        df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS
-    ).astype(int)
+    has_hist = chan["_n"].to_numpy() > 0
+    n_safe = np.where(has_hist, chan["_n"], 1)
+    plat_n = np.where(plat["_n"] > 0, plat["_n"], np.nan)
 
+    df["channel_trending_count"] = chan["_n"].astype(int).to_numpy()
+    df["channel_avg_views"] = np.where(has_hist, chan["_v"] / n_safe, plat["_v"] / plat_n)
+    df["channel_avg_engagement"] = np.where(has_hist, chan["_e"] / n_safe, plat["_e"] / plat_n)
+    df["channel_avg_views"] = df["channel_avg_views"].fillna(0.0)
+    df["channel_avg_engagement"] = df["channel_avg_engagement"].fillna(0.0)
+    df["is_power_creator"] = (df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS).astype(int)
     return df
 
+
+def add_channel_period_stats(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    DESCRIPTIVE channel totals over the whole dataset, for BI/EDA only
+    (Tableau creator tiers, SQL creator queries). Never use these as model
+    features: they include the row's own views and later videos.
+
+        channel_total_trending        trending videos in the whole period
+        channel_period_avg_views      mean views over the whole period
+        channel_period_avg_engagement mean engagement over the whole period
+        is_power_channel              channel_total_trending >= POWER_CREATOR_MIN_VIDEOS
+    """
+    df = df.copy()
+    stats = df.groupby("channel_title").agg(
+        channel_total_trending=("views", "size"),
+        channel_period_avg_views=("views", "mean"),
+        channel_period_avg_engagement=("engagement_rate", "mean"),
+    ).reset_index()
+    df = df.merge(stats, on="channel_title", how="left")
+    df["is_power_channel"] = (df["channel_total_trending"] >= POWER_CREATOR_MIN_VIDEOS).astype(int)
+    return df
+
+
+# ── Tag proxy features ────────────────────────────────────────────────────
 
 def build_nlp_features(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -140,29 +227,25 @@ def build_nlp_features(df: pd.DataFrame) -> pd.DataFrame:
     synthetic proxies deterministically derived from `tag_count` plus fixed
     random noise, meant to illustrate where real NLP features (tag text
     diversity, brand-name detection, title sentiment, etc.) would plug into
-    the pipeline if raw text were available. Treat their SHAP/importance
-    values accordingly — they encode little real signal beyond tag_count.
+    the pipeline if raw text were available. They are used in notebook 02
+    only and are not model inputs.
     """
     df = df.copy()
 
-    # Tag diversity: unique chars in tag space / total chars (proxy for specificity)
-    # We simulate this from tag_count since we don't have raw tag strings
     df["tag_count_log"] = np.log1p(df["tag_count"])
 
-    # Tag avg length proxy (correlated with tag_count in our dataset)
-    # In real data: df["tag_avg_length"] = df["tags"].apply(lambda t: np.mean([len(x) for x in t.split("|")]) if t != "[none]" else 0)
+    # Real-data version would be:
+    # df["tag_avg_length"] = df["tags"].apply(lambda t: np.mean([len(x) for x in t.split("|")]) if t != "[none]" else 0)
     rng = np.random.default_rng(42)
     df["tag_avg_length"] = np.clip(
         7 + 0.3 * df["tag_count"] + rng.normal(0, 2, len(df)), 3, 30
     )
 
-    # Has brand-style tags (short 1–3 word tags dominate branded content)
-    # In real data: detect tags like "Nike", "FIFA", "Marvel"
     df["tag_diversity_score"] = np.clip(
         df["tag_count"] / (df["tag_avg_length"] + 1), 0, 5
     )
 
-    # Power brand flag (proxy: few but long tags = corporate, many short = creator)
+    # Proxy: few but long tags ≈ corporate/brand style
     df["has_brand_tags"] = (
         (df["tag_count"] < 10) & (df["tag_avg_length"] > 10)
     ).astype(int)
@@ -170,51 +253,134 @@ def build_nlp_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# ── Trend features (notebook 03, Tableau) ─────────────────────────────────
+
 def build_trend_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Compute time-series trend features for temporal analysis.
-    Requires trending_date column to compute days_to_trend.
+    Time-series trend features. Requires a `trending_date` column in the
+    Kaggle format "yy.dd.mm" to compute days_to_trend.
     """
     df = df.copy()
-
-    df["publish_time"]  = pd.to_datetime(df["publish_time"],  utc=True, errors="coerce")
+    df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
 
     if "trending_date" in df.columns:
-        # Parse trending_date format "yy.dd.mm" (Kaggle format)
-        try:
-            df["trending_dt"] = pd.to_datetime(df["trending_date"], format="%y.%d.%m", errors="coerce")
-        except Exception:
-            df["trending_dt"] = pd.to_datetime(df["trending_date"], errors="coerce")
-
+        df["trending_dt"] = pd.to_datetime(df["trending_date"], format="%y.%d.%m", errors="coerce")
         df["days_to_trend"] = (
-            df["trending_dt"] - df["publish_time"].dt.tz_localize(None)
+            df["trending_dt"] - df["publish_time"].dt.tz_localize(None).dt.normalize()
         ).dt.days.clip(lower=0)
     else:
         df["days_to_trend"] = np.nan
 
-    # Recency signal: days since publish relative to dataset end
     dataset_end = df["publish_time"].max()
     df["days_since_publish"] = (dataset_end - df["publish_time"]).dt.days
-
-    # Quarter (seasonal signal)
     df["publish_quarter"] = df["publish_time"].dt.quarter
 
     return df
 
 
-def add_target(df: pd.DataFrame, quantile: float = 0.75) -> pd.DataFrame:
-    """Add binary target: top-quartile views = viral (1), else 0."""
-    threshold = df["views"].quantile(quantile)
+# ── Target & split ────────────────────────────────────────────────────────
+
+def add_target(df: pd.DataFrame, quantile: float = 0.75, threshold: float = None):
+    """
+    Add the binary target: viral = views >= threshold.
+
+    If `threshold` is None it is learned from `df` as the `quantile` of views
+    (do this on the TRAINING period only); pass the learned value to label
+    any other split with the same cutoff.
+
+    Returns (df, threshold).
+    """
     df = df.copy()
+    if threshold is None:
+        threshold = float(df["views"].quantile(quantile))
     df["viral"] = (df["views"] >= threshold).astype(int)
     df["viral_threshold"] = threshold
-    return df
+    return df, threshold
+
+
+def trending_cohort(df: pd.DataFrame) -> pd.Series:
+    """
+    Cohort key = the calendar month in which the video FIRST trended
+    ("YYYY-MM"). Falls back to the publish month if trending_date is absent.
+    """
+    if "trending_date" in df.columns:
+        d = pd.to_datetime(df["trending_date"], format="%y.%d.%m", errors="coerce")
+        key = d.dt.strftime("%Y-%m")
+        if key.notna().all():
+            return key
+        pub = pd.to_datetime(df["publish_time"], utc=True).dt.strftime("%Y-%m")
+        return key.fillna(pub)
+    return pd.to_datetime(df["publish_time"], utc=True).dt.strftime("%Y-%m")
+
+
+def _merge_small_cohorts(keys: pd.Series, min_size: int) -> pd.Series:
+    """Map each cohort with < min_size rows to the nearest (in months) cohort that is big enough."""
+    counts = keys.value_counts()
+    big = counts[counts >= min_size].index
+    if len(big) == 0 or len(big) == len(counts):
+        return keys
+    big_p = pd.PeriodIndex(big, freq="M")
+    mapping = {}
+    for k in counts.index.difference(big):
+        dist = np.abs((big_p - pd.Period(k, freq="M")).map(lambda o: o.n))
+        mapping[k] = big[int(np.argmin(dist))]
+    return keys.replace(mapping)
+
+
+def add_cohort_target(df: pd.DataFrame, quantile: float = 0.75, min_cohort_size: int = 100):
+    """
+    viral = views >= the `quantile` of views among videos in the SAME trending
+    cohort (month of first trending), computed from the rows of `df` only.
+
+    Why cohort-relative: final view counts are snapshots taken on a video's
+    last trending day, and how long videos stay on the list changes over time
+    (in the real US data the median stay doubled from March 2018, inflating
+    views 4-5x). A single fixed cutoff would then label most later videos
+    "viral" purely because of the collection window. Comparing each video
+    with its contemporaries removes that drift.
+
+    Call it separately on the training and test frames, so test outcomes
+    never influence training labels. A cohort with fewer than
+    `min_cohort_size` videos in `df` (e.g. a month cut by the time split) is
+    merged into the nearest larger cohort, so no cutoff rests on a handful of
+    videos. Returns (df, cutoffs) where cutoffs is a Series of views
+    thresholds indexed by cohort.
+    """
+    df = df.copy()
+    df["trending_cohort"] = _merge_small_cohorts(
+        pd.Series(trending_cohort(df).values, index=df.index), min_cohort_size)
+    cutoffs = df.groupby("trending_cohort")["views"].quantile(quantile)
+    df["viral_threshold"] = df["trending_cohort"].map(cutoffs).astype(float)
+    df["viral"] = (df["views"] >= df["viral_threshold"]).astype(int)
+    return df, cutoffs
+
+
+def time_split(df: pd.DataFrame, test_size: float = 0.2):
+    """
+    Time-based split: the earliest (1 - test_size) share of videos by
+    publish_time is the training set, the most recent share is the test set.
+    Both are returned sorted by publish_time with a fresh index. Videos at
+    the cut-off timestamp all go to the same side.
+    """
+    if not 0 < test_size < 1:
+        raise ValueError("test_size must be between 0 and 1")
+    df = df.sort_values(["publish_time", "video_id"], kind="mergesort").reset_index(drop=True)
+    cut_time = df["publish_time"].iloc[int(round(len(df) * (1 - test_size)))]
+    train = df[df["publish_time"] < cut_time].reset_index(drop=True)
+    test  = df[df["publish_time"] >= cut_time].reset_index(drop=True)
+    return train, test
 
 
 def get_feature_matrix(df: pd.DataFrame, features: list) -> pd.DataFrame:
-    """Return cleaned feature matrix ready for sklearn."""
+    """Return the model feature matrix. Raises if any feature is missing or NaN."""
+    missing = [f for f in features if f not in df.columns]
+    if missing:
+        raise KeyError(
+            f"Missing feature columns {missing}. Did you run "
+            "add_channel_history_features() after engineer_features()?"
+        )
     X = df[features].copy()
-    # Fill any remaining NaN with column median
-    for col in X.select_dtypes(include=[np.number]).columns:
-        X[col] = X[col].fillna(X[col].median())
+    if X.isna().any().any():
+        bad = X.columns[X.isna().any()].tolist()
+        raise ValueError(f"NaN values in feature columns: {bad}")
     return X

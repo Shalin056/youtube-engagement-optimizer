@@ -41,7 +41,7 @@
             <ordinal>0</ordinal>
             <local-type>string</local-type>
             <aggregation>Count</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <collation flag='0' name='binary' />
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
@@ -177,7 +177,7 @@
             <ordinal>10</ordinal>
             <local-type>integer</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -242,7 +242,7 @@
             <ordinal>15</ordinal>
             <local-type>real</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -255,7 +255,7 @@
             <ordinal>16</ordinal>
             <local-type>real</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -268,7 +268,7 @@
             <ordinal>17</ordinal>
             <local-type>real</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -281,7 +281,7 @@
             <ordinal>18</ordinal>
             <local-type>real</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -294,7 +294,7 @@
             <ordinal>19</ordinal>
             <local-type>real</local-type>
             <aggregation>Sum</aggregation>
-            <approx-count>40500</approx-count>
+            <approx-count>6351</approx-count>
             <contains-null>true</contains-null>
             <object-id>[Videos (Extract.Videos)_16A77B4F22E548A7B200934834A1B63E]</object-id>
           </metadata-record>
@@ -1621,7 +1621,7 @@
           </zone>
           <zone forceUpdate='true' h='6826' id='33' type-v2='text' w='99038' x='481' y='92181'>
             <formatted-text>
-              <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  AUC: 0.771  |  Dataset: 40,500 videos</run>
+              <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.740 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
               <run>Æ&#10;</run>
               <run fontname='Consolas,Courier New,monospace'>Source: YouTube Trending (Kaggle datasnaek/youtube-new)</run>
             </formatted-text>
@@ -1858,7 +1858,7 @@
                 </zone>
                 <zone forceUpdate='true' h='6826' id='33' type-v2='text' w='99038' x='481' y='92181'>
                   <formatted-text>
-                    <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  AUC: 0.771  |  Dataset: 40,500 videos</run>
+                    <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.740 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
                     <run>Æ&#10;</run>
                     <run fontname='Consolas,Courier New,monospace'>Source: YouTube Trending (Kaggle datasnaek/youtube-new)</run>
                   </formatted-text>
@@ -1920,7 +1920,7 @@
                 </columns>
               </tuple-descriptor>
               <tuple>
-                <value>40500</value>
+                <value>6351</value>
               </tuple>
             </tuple-reference>
           </tuple-selection>

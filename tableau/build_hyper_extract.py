@@ -8,12 +8,18 @@ Run:
     python tableau/build_hyper_extract.py
 
 Outputs (all in tableau/):
-    youtube_trending_tableau.csv     — clean fact table, Tableau column names
-    summary_by_category.csv          — pre-aggregated category KPIs
-    summary_weekly.csv               — pre-aggregated weekly time series
-    summary_by_creator_tier.csv      — pre-aggregated creator tier KPIs
-    summary_hour_weekday.csv         — pre-aggregated hour x weekday matrix
-    youtube_engagement.hyper         — Tableau native extract, all 5 tables
+    youtube_trending_tableau.csv     - clean fact table, Tableau column names
+    summary_by_category.csv          - pre-aggregated category KPIs
+    summary_weekly.csv               - pre-aggregated weekly time series
+    summary_by_creator_tier.csv      - pre-aggregated creator tier KPIs
+    summary_hour_weekday.csv         - pre-aggregated hour x weekday matrix
+    youtube_engagement.hyper         - Tableau native extract, all 5 tables
+                                       (needs `pip install tableauhyperapi`;
+                                       the CSVs are written without it)
+
+The data comes from src/bi.py (the same descriptive table as the SQL
+database): channel columns are whole-period totals and "Is Viral" = top 25%
+of views within the video's trending month. Descriptive only, never model inputs.
 """
 
 import sys, os
@@ -21,32 +27,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np
 import pandas as pd
-from tableauhyperapi import (
-    HyperProcess, Telemetry, Connection, CreateMode,
-    TableDefinition, SqlType, Inserter, TableName, NULLABLE,
-)
 
-from data_loader import generate_dataset
-from src.features import engineer_features, build_nlp_features, build_trend_features, add_target
+from src.bi import build_bi_table
 
 TABLEAU_DIR = os.path.dirname(__file__)
 
 
-def build_fact_table() -> pd.DataFrame:
-    """Generate the full feature set and rename columns for Tableau readability."""
-    print("[1] Generating dataset + features …")
-    df = generate_dataset()
-    df, le = engineer_features(df)
-    df = build_nlp_features(df)
-    df = build_trend_features(df)
-    df = add_target(df)
+def build_fact_table(raw: pd.DataFrame = None) -> pd.DataFrame:
+    """Shared BI table, renamed to readable Tableau column names."""
+    print("[1] Loading dataset + features ...")
+    df = build_bi_table(raw)
 
-    print("[2] Building Tableau-friendly fact table …")
+    print("[2] Building Tableau-friendly fact table ...")
     t = pd.DataFrame()
     t["Video ID"]                  = df["video_id"]
     t["Channel"]                   = df["channel_title"]
     t["Category"]                  = df["category"]
-    t["Publish Date"]              = pd.to_datetime(df["publish_time"]).dt.tz_localize(None)
+    t["Publish Date"]              = df["publish_time"].dt.tz_localize(None)
     t["Publish Hour"]              = df["publish_hour"]
     t["Publish Weekday"]           = df["publish_weekday"].map({
         0: "Monday", 1: "Tuesday", 2: "Wednesday", 3: "Thursday",
@@ -72,13 +69,14 @@ def build_fact_table() -> pd.DataFrame:
     t["Comments Disabled"] = df["comments_disabled"].map({True: "Yes", False: "No"})
     t["Ratings Disabled"]  = df["ratings_disabled"].map({True: "Yes", False: "No"})
 
-    t["Channel Trending Count"] = df["channel_trending_count"]
-    t["Channel Avg Views"]      = df["channel_avg_views"].round(0)
-    t["Channel Avg Engagement"] = df["channel_avg_engagement"]
+    # Whole-period channel totals (names kept so the .twb workbook still binds)
+    t["Channel Trending Count"] = df["channel_total_trending"]
+    t["Channel Avg Views"]      = df["channel_period_avg_views"].round(0)
+    t["Channel Avg Engagement"] = df["channel_period_avg_engagement"]
     t["Creator Tier"] = np.select(
-        [df["channel_trending_count"] >= 10,
-         df["channel_trending_count"] >= 5,
-         df["channel_trending_count"] >= 2],
+        [df["channel_total_trending"] >= 10,
+         df["channel_total_trending"] >= 5,
+         df["channel_total_trending"] >= 2],
         ["Top Tier (10+)", "Mid Tier (5-9)", "Rising (2-4)"],
         default="Long Tail (1)",
     )
@@ -86,6 +84,7 @@ def build_fact_table() -> pd.DataFrame:
     t["Tag Diversity Score"] = df["tag_diversity_score"]
     t["Has Brand Tags"]      = df["has_brand_tags"].map({0: "No", 1: "Yes"})
     t["Days to Trend"]       = df["days_to_trend"]
+    t["First Trending Date"] = df["trending_dt"]
 
     t["Is Viral (Top 25% Views)"] = df["viral"].map({0: "No", 1: "Yes"})
 
@@ -100,7 +99,7 @@ def build_fact_table() -> pd.DataFrame:
 
 def build_summaries(t: pd.DataFrame) -> dict:
     """Build the 4 pre-aggregated summary tables."""
-    print("[3] Building summary tables …")
+    print("[3] Building summary tables ...")
 
     cat_summary = t.groupby("Category").agg(
         Videos=("Video ID", "count"),
@@ -112,7 +111,10 @@ def build_summaries(t: pd.DataFrame) -> dict:
     ).round(4).reset_index().sort_values("Median_Views", ascending=False)
 
     t = t.copy()
-    t["Publish Week"] = t["Publish Date"].dt.to_period("W").dt.start_time
+    # Weekly series by the week a video FIRST TRENDED: always inside the data
+    # collection window (some real videos were published years earlier).
+    # The column keeps its old name so the workbook still binds.
+    t["Publish Week"] = t["First Trending Date"].dt.to_period("W").dt.start_time
     weekly_summary = t.groupby("Publish Week").agg(
         Videos=("Video ID", "count"),
         Mean_Views=("Views", "mean"),
@@ -143,7 +145,7 @@ def build_summaries(t: pd.DataFrame) -> dict:
 
 
 def save_csvs(main: pd.DataFrame, summaries: dict):
-    print("[4] Saving CSVs …")
+    print("[4] Saving CSVs ...")
     main.to_csv(os.path.join(TABLEAU_DIR, "youtube_trending_tableau.csv"), index=False)
     for name, df in summaries.items():
         df.to_csv(os.path.join(TABLEAU_DIR, f"{name}.csv"), index=False)
@@ -151,7 +153,11 @@ def save_csvs(main: pd.DataFrame, summaries: dict):
 
 
 def build_hyper(main: pd.DataFrame, summaries: dict):
-    print("[5] Building .hyper extract …")
+    print("[5] Building .hyper extract ...")
+    from tableauhyperapi import (
+        HyperProcess, Telemetry, Connection, CreateMode,
+        TableDefinition, SqlType, Inserter, TableName, NULLABLE,
+    )
     hyper_path = os.path.join(TABLEAU_DIR, "youtube_engagement.hyper")
 
     def pandas_to_hyper_type(dtype, colname):
@@ -210,8 +216,14 @@ if __name__ == "__main__":
     main_table = build_fact_table()
     summaries  = build_summaries(main_table)
     save_csvs(main_table, summaries)
-    build_hyper(main_table, summaries)
+    try:
+        build_hyper(main_table, summaries)
+    except ImportError:
+        print()
+        print("[5] tableauhyperapi is not installed - CSVs written, .hyper NOT rebuilt.")
+        print("    pip install tableauhyperapi   then re-run to refresh the extract.")
 
-    print("\n" + "=" * 60)
-    print("  Done. Open youtube_engagement.hyper directly in Tableau Desktop.")
+    print()
+    print("=" * 60)
+    print("  Done. Open youtube_engagement.hyper (or the CSVs) in Tableau Desktop.")
     print("=" * 60)
