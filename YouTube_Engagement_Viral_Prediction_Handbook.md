@@ -12,8 +12,8 @@
 > present. Every number here was taken from the code, git history, `data/pipeline_summary.json`,
 > executed notebook outputs or the SQL run — not from memory.
 >
-> **Last updated:** 2026-12-08 (end of Session 4) · **Latest commit:** `c8f2abf` (Sessions 3–4,
-> branch `protocol-v6-replication`, not pushed; `main` is still at `5a9204a`).
+> **Last updated:** 2026-12-08 (end of Session 4) · **Latest commit on `main`:** `a12b2b9`
+> (the user merged pull request #1, `protocol-v6-replication`, on GitHub; local `main` synced).
 
 ---
 
@@ -99,13 +99,13 @@ history, posting time, tags) and backs each answer with a statistical test.
 | **Replication (verdict)** | Same frozen code, run once: **Canada AUC 0.871** (0.861–0.883, n = 24,427), **Great Britain AUC 0.749** (0.708–0.792, n = 3,272); both beat their baselines with CIs far from 0 |
 | Known gaps | US: established channels over-predicted (0.34 vs 0.24), newcomers under-predicted (0.21 vs 0.32) — the newcomer gap does **not** replicate in CA/GB |
 | Test suite | ✅ **77 / 77 passing** (≈ 2.5 min incl. the real-data run): hermetic synthetic suite + `TestRealData` (6) |
-| CI | ✅ `.github/workflows/tests.yml` (GitHub Actions, Python 3.12) — not yet observed running on GitHub (needs a push) |
+| CI | ✅ `.github/workflows/tests.yml` (GitHub Actions, Python 3.12) — **green on GitHub**: branch push, pull-request and merged-`main` (`a12b2b9`) runs all succeeded |
 | Notebooks 01–04 | ✅ All re-executed on the v6 data (0 errors); all four summary cells rewritten from the outputs; notebook 04 gained a walk-forward section |
 | FastAPI service / `ViralPredictor` | ✅ Loads any pickled model; new `channel_trending_60d` field; SHAP importance from the summary |
 | SQL / Tableau | ✅ DB, CSVs and `.hyper` rebuilt on first-day stats; all 11 queries run; footer updated |
 | README / Tableau guide | ✅ Rewritten to the v6 and replication numbers |
 | Quality rating | **9 / 10** (unchanged number, firmer evidence — section 15) |
-| Git | Session 2 = `5a9204a` on `main`; Sessions 3–4 = `c8f2abf` on branch `protocol-v6-replication` (not pushed, not merged) |
+| Git | Sessions 1–4 all on GitHub `main` via pull request #1 (merge `a12b2b9`, merged by the user); local `main` fast-forwarded to it |
 
 ---
 
@@ -841,15 +841,15 @@ evidence (a test, a CI or a measured number).
 | Statistical rigour | 5 | 9.5 | **9.5** | Paired bootstrap CIs for AUC **and AP**; Holm; A/B on viral rate; walk-forward |
 | Code quality & structure | 6 | 9 | **9** | One pipeline for US and replication, one summary writer, model-agnostic SHAP and serving |
 | Testing | 5 | 9.5 | **9.5** | 77 tests incl. brute force (now with the 60-day count), selection-rule and walk-forward tests, real-data regression; CI configured |
-| Reproducibility | 6 | 9 | **9** | Deterministic; replication re-runs in one command. CI not yet seen green; 63 MB CSV in plain git; CA/GB need a 201 MB download |
+| Reproducibility | 6 | 9 | **9.5** | Deterministic; replication re-runs in one command; **CI green on GitHub** (fresh Linux environment). 63 MB CSV in plain git; CA/GB need a 201 MB download |
 | Documentation honesty | 5 | 9.5 | **9.5** | Every number from outputs; "test set seen many times" stated; the v5 A/B finding retracted; calibration got worse and is said so |
 | Data realism | 5 | 8.5 | **9** | Three countries (US, CA, GB), first-day stats; still trending-only and 7 months |
 | Model results & robustness | — | 7.5 | **8.5** | **Replicated** on two never-seen countries (AUC 0.871 / 0.749, gains with CIs far from 0); RF-vs-XGB gap resolved by rule. Held back by: modest US AUC (0.72), US probabilities ~0.06 high, US newcomer gap |
 | **Overall** | **≈ 5.5** | **9 / 10** | **9 / 10** | Same number, much firmer evidence |
 
 **Why not higher:** the US model's probabilities are systematically high (mean 0.32 vs 0.25 in the
-test period and in every walk-forward month; O-13), text features are still missing (O-4), CI has
-not been seen running on GitHub (O-12), and the population is trending videos only (L-1).
+test period and in every walk-forward month; O-13), text features are still missing (O-4), and
+the population is trending videos only (L-1).
 The Session 2 "9.5" was too generous (see the Session 3 log); this rating deliberately does not
 move just because more work was done.
 
@@ -1080,7 +1080,15 @@ replicated in two countries. Calibration got slightly worse (mean 0.29 → 0.32;
 
 **4.3 Request: commit.** Sessions 3 and 4 committed together as `c8f2abf` on a new branch
 `protocol-v6-replication` (work is branched off `main` rather than committed to it directly);
-not pushed. The CA/GB CSVs stay out of git (`.gitignore`).
+The CA/GB CSVs stay out of git (`.gitignore`).
+
+**4.4 Request: push.** The first attempt failed mid-upload (TLS "bad record mac", nothing reached
+GitHub); the retry with a larger HTTP buffer over HTTP/1.1 (command-line only, no config change)
+succeeded. GitHub warned that `data/USvideos.csv` (59.85 MB) is above its 50 MB recommendation
+(hard limit 100 MB; see O-8). Both CI runs on the branch (push, pull request) **passed** — the
+first time the suite ran on GitHub (Linux, fresh library installs). The user then merged pull
+request #1 on GitHub (`a12b2b9`); local `main` was fast-forwarded to it, and the CI run on
+the merged `main` passed too.
 
 **Rating:** **9/10** — unchanged number, firmer evidence (section 15).
 
@@ -1096,12 +1104,11 @@ not pushed. The CA/GB CSVs stay out of git (`.gitignore`).
 | O-13 | **Recalibrate** probabilities (e.g. isotonic or Platt fitted on the OOF predictions of folds 2–5) — pre-register the method and judge it on the replication countries | — | Medium |
 | O-10 | US-only newcomer gap: only worth modelling if it appears in more countries (DE, FR, … are in the same archive) | — | Low |
 | O-14 | Use the daily rows: how views grow while a video is on the list (the data supports it; the pipeline keeps one row per video) | — | Nice-to-have |
-| O-12 | Push and confirm the GitHub Actions run is green | user's go-ahead to push | Low |
 | O-8 | Consider Git LFS (or a download-on-demand only policy) for `data/USvideos.csv` if the repo grows | — | Low |
 
 Closed in Session 2: O-1 (`.hyper` rebuilt), O-2 (real data), O-7 (commit). Closed in Session 3:
 O-5 (CI workflow added). Closed in Session 4: O-9 (Canada and Great Britain replication),
-O-11 (RF vs XGBoost resolved by the pre-registered protocol).
+O-11 (RF vs XGBoost resolved by the pre-registered protocol), O-12 (CI green on GitHub).
 
 ---
 
