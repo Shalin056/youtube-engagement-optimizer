@@ -12,8 +12,9 @@
 > present. Every number here was taken from the code, git history, `data/pipeline_summary.json`,
 > executed notebook outputs or the SQL run — not from memory.
 >
-> **Last updated:** 2026-12-08 (Session 5, protocol v7) · **Latest commit on `main`:** `2061069`
-> (merge of pull request #2). Session 5's work is **not committed yet** (section 17).
+> **Last updated:** 2026-12-08 (end of Session 5, protocol v7) · **Latest commit on `main`:** `2061069`
+> (merge of pull request #2). Session 5 is committed on branch `protocol-v7-calibration` (`0b236ce`),
+> pushed to GitHub and waiting for the user's pull request.
 
 ---
 
@@ -106,7 +107,7 @@ history, posting time, tags) and backs each answer with a statistical test.
 | SQL / Tableau | ✅ DB, CSVs and `.hyper` rebuilt on first-day stats; all 11 queries run; footer updated |
 | README / Tableau guide | ✅ README updated to v7 (calibration table, text and growth findings, 86 tests); Tableau footer unchanged (AUC/AP did not change) |
 | Quality rating | **9 / 10** (unchanged number, firmer evidence — section 15) |
-| Git | Sessions 1–4 on GitHub `main` (pull requests #1 and #2, merged by the user; `main` at `2061069`). **Session 5 uncommitted** — waiting for the user |
+| Git | Sessions 1–4 on GitHub `main` (pull requests #1 and #2, merged by the user; `main` at `2061069`). Session 5 on branch `protocol-v7-calibration` (`0b236ce` + this note), pushed; pull request to be opened and merged by the user |
 
 ---
 
@@ -992,7 +993,7 @@ evidence (a test, a CI or a measured number).
 | Statistical rigour | 5 | 9.5 | 9.5 | **9.5** | Paired bootstrap CIs for AUC and AP; Holm; A/B on viral rate; walk-forward; calibration judged on three countries |
 | Code quality & structure | 6 | 9 | 9 | **9** | Shift helpers shared by training and API (`src/models.py`); one feature function for text. A notebook bug (threshold on the wrong scores) slipped in and was caught by checking outputs against the summary — now tested |
 | Testing | 5 | 9.5 | 9.5 | **9.5** | 86 tests: text-feature hand cases, shift unit tests (mean, direction, ranking), deployed-probability consistency, real-data shift check |
-| Reproducibility | 6 | 9 | 9.5 | **9.5** | Deterministic; one command each for training, replication, notebooks. Session 5 not yet pushed, so CI hasn't run on it |
+| Reproducibility | 6 | 9 | 9.5 | **9.5** | Deterministic; one command each for training, replication, notebooks. Session 5 pushed; CI on it to be confirmed once the pull request runs |
 | Documentation honesty | 5 | 9.5 | 9.5 | **9.5** | Rejected text features reported with numbers; shift's F1 cost and wider newcomer gap stated; CA/GB marked as a second look |
 | Data realism | 5 | 8.5 | 9 | **9** | Six countries, first-day stats, daily growth analysed; still trending-only and the same 7 months everywhere |
 | Model results & robustness | — | 7.5 | 8.5 | **9** | Core claim and calibration both hold on **three never-loaded countries** (gain CIs from +0.20 AUC upward; Brier better 3 / 3), judged by criteria written down before the download. Held back by: modest US AUC (0.72) and a newcomer gap now shown in 5 of 6 countries and widened by the shift |
@@ -1305,6 +1306,9 @@ per the standing rule that no resume content goes into this file.
    rule in Germany and France (descriptive, O-17).
 4. A check script hit lesson 10 once more (a shell heredoc broke an f-string); rewritten with the
    file tool. README and this handbook updated.
+5. **Committed** as `0b236ce` on a new branch `protocol-v7-calibration` (31 files; the three new
+   country CSVs stay git-ignored, their results are committed as JSON) and **pushed** to GitHub
+   (first try). This note is a small follow-up commit on the same branch.
 
 **Rating:** **9/10** (section 15).
 
@@ -1316,7 +1320,7 @@ per the standing rule that no resume content goes into this file.
 |---|---|---|---|
 | O-10 | **Newcomer gap** — under-predicted in 5 of 6 countries, widened by the shift: pre-register and test a causal newcomer-strength feature (the v6 fallback) or a separate shift for new channels; judge on countries not yet used (the archive also has JP, KR, MX, RU) | download approval for a fresh judge | **Medium** |
 | O-17 | Text features: +0.009 / +0.010 CV AP in Germany / France (would pass the US rule), +0.003 in the US and India — a new pre-registered test pooled across countries could settle it | — | Low |
-| O-16 | Commit and push Session 5 (branch, pull request; CI then runs on v7) | user's go-ahead | Medium |
+| O-16 | Open and merge the Session 5 pull request (branch `protocol-v7-calibration`, pushed); check that CI passes on v7 | user (GitHub) | Medium |
 | O-6 | Dockerfile for the API | — | Low |
 | O-8 | Consider Git LFS (or a download-on-demand only policy) for `data/USvideos.csv` if the repo grows | — | Low |
 | O-3 | Publish the dashboard to Tableau Public and link it in the README | user's Tableau account | Nice-to-have |
