@@ -1,7 +1,8 @@
 """
 predict.py — Inference Module
 ==============================
-Loads the trained XGBoost model plus the settings saved by src/train.py
+Loads the selected model (pickled by src/train.py: any sklearn-style
+classifier, e.g. the mean ensemble) plus the settings saved with it
 (decision threshold, channel fallback values, training viral rate) and
 scores videos from pre-publish information only.
 
@@ -14,8 +15,10 @@ Usage:
 
 Derived inputs
     is_weekend, is_peak_hour and is_power_creator are computed here from
-    publish_weekday, publish_hour and channel_trending_count, so callers can
-    never send contradictory values.
+    publish_weekday, publish_hour and channel_trending_60d, so callers can
+    never send contradictory values. channel_trending_count (all earlier
+    trending videos) decides whether the channel has any history at all;
+    channel_trending_60d (those in the last 60 days) defaults to it.
 """
 
 import json
@@ -27,8 +30,8 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import numpy as np
 import pandas as pd
-import xgboost as xgb
 
 from src.config import (
     MODEL_PATH, LE_PATH, SUMMARY_PATH, PRE_PUBLISH_FEATURES, DEFAULT_DECISION_THRESHOLD,
@@ -56,8 +59,9 @@ class ViralPredictor:
             raise FileNotFoundError(
                 f"Label encoder not found at {self.le_path}. Run `python src/train.py` first."
             )
-        self.model = xgb.XGBClassifier()
-        self.model.load_model(str(self.model_path))
+        import src.models  # noqa: F401  (classes the pickled model may need)
+        with open(self.model_path, "rb") as f:
+            self.model = pickle.load(f)
         with open(self.le_path, "rb") as f:
             self.le = pickle.load(f)
         if self.summary_path.exists():
@@ -67,7 +71,7 @@ class ViralPredictor:
         self.threshold = float(self.summary.get("decision_threshold", DEFAULT_DECISION_THRESHOLD))
         self.base_rate = float(self.summary.get("split", {}).get("train_viral_rate", 1 - VIRAL_QUANTILE))
         fb = self.summary.get("channel_fallback", {})
-        self.fallback_views = float(fb.get("avg_views", 0.0))
+        self.platform_level = float(fb.get("platform_log_views_level", 0.0))
         self.fallback_engagement = float(fb.get("avg_engagement", 0.0))
 
     @property
@@ -85,19 +89,29 @@ class ViralPredictor:
         hour    = int(data.get("publish_hour", 15))
         weekday = int(data.get("publish_weekday", 2))
         count   = int(data.get("channel_trending_count", 0))
+        recent  = data.get("channel_trending_60d")
+        recent  = count if recent is None else int(recent)
         if not 0 <= hour <= 23:
             raise ValueError("publish_hour must be 0-23")
         if not 0 <= weekday <= 6:
             raise ValueError("publish_weekday must be 0-6 (0 = Monday)")
         if count < 0:
             raise ValueError("channel_trending_count must be >= 0")
+        if not 0 <= recent <= count:
+            raise ValueError("channel_trending_60d must be between 0 and channel_trending_count")
 
-        # A channel with no earlier trending videos gets the platform average,
-        # exactly as in training (src/features.py::add_channel_history_features).
+        # channel_rel_views: how big the channel's earlier trending videos were
+        # compared with the platform's recent level (log scale), as in training
+        # (src/features.py::add_channel_history_features). `channel_avg_views`
+        # should be the TYPICAL (median) views of those videos. A channel with no
+        # earlier trending videos gets 0 (= platform level) and the platform
+        # mean engagement, exactly as in training.
         avg_views = data.get("channel_avg_views")
         avg_eng   = data.get("channel_avg_engagement")
         if count == 0 or avg_views is None:
-            avg_views = self.fallback_views
+            rel_views = 0.0
+        else:
+            rel_views = float(np.log1p(max(float(avg_views), 0.0)) - self.platform_level)
         if count == 0 or avg_eng is None:
             avg_eng = self.fallback_engagement
 
@@ -109,10 +123,10 @@ class ViralPredictor:
             "is_peak_hour":           int(PEAK_HOURS_UTC[0] <= hour <= PEAK_HOURS_UTC[1]),
             "has_no_comments":        int(bool(data.get("has_no_comments", 0))),
             "has_no_ratings":         int(bool(data.get("has_no_ratings", 0))),
-            "channel_trending_count": count,
-            "channel_avg_views":      float(avg_views),
+            "channel_trending_60d":   recent,
+            "channel_rel_views":      rel_views,
             "channel_avg_engagement": float(avg_eng),
-            "is_power_creator":       int(count >= POWER_CREATOR_MIN_VIDEOS),
+            "is_power_creator":       int(recent >= POWER_CREATOR_MIN_VIDEOS),
             "category_encoded":       self._encode_category(data.get("category", "Entertainment")),
         }
         return pd.DataFrame([row])[PRE_PUBLISH_FEATURES]
@@ -151,8 +165,10 @@ class ViralPredictor:
             "threshold_used":    self.threshold,
         } for p in probas]
 
+    @property
+    def model_name(self) -> str:
+        return self.summary.get("deployed_model", type(self.model).__name__)
+
     def get_feature_importance(self) -> dict:
-        """XGBoost gain importance, normalised to sum to 1."""
-        importance = self.model.get_booster().get_score(importance_type="gain")
-        total = sum(importance.values()) or 1.0
-        return {k: round(v / total, 4) for k, v in sorted(importance.items(), key=lambda x: -x[1])}
+        """Share of mean |SHAP| per feature, as saved by training (works for any model type)."""
+        return dict(self.summary.get("feature_importance", {}))

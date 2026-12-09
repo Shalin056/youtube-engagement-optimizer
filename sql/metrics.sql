@@ -10,14 +10,15 @@
 --
 -- Columns:
 --   video_id, channel_title, category, publish_time (ISO UTC),
---   trending_date (ISO date), views, likes, dislikes, comment_count,
+--   trending_date (ISO date, first day on the list), views, likes, dislikes,
+--   comment_count (all four from the FIRST trending day),
 --   tag_count, like_ratio, dislike_ratio, comment_ratio, engagement_rate,
 --   virality_index, publish_hour, publish_weekday (0 = Monday),
 --   publish_month, is_weekend, is_peak_hour (14-17 UTC),
 --   has_no_comments, has_no_ratings, days_to_trend,
 --   channel_total_trending, channel_period_avg_views,
 --   channel_period_avg_engagement, is_power_channel (5+ trending videos),
---   viral (views in the top 25% of videos first trending in the same month)
+--   viral (first-day views in the top 25% of videos first trending in the same month)
 --
 -- NOTE: this is a DESCRIPTIVE reporting table. Channel columns are
 -- whole-period totals, which is right for reporting but must never be

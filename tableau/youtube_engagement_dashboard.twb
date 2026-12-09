@@ -1621,7 +1621,7 @@
           </zone>
           <zone forceUpdate='true' h='6826' id='33' type-v2='text' w='99038' x='481' y='92181'>
             <formatted-text>
-              <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.740 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
+              <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.730 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
               <run>Æ&#10;</run>
               <run fontname='Consolas,Courier New,monospace'>Source: YouTube Trending (Kaggle datasnaek/youtube-new)</run>
             </formatted-text>
@@ -1858,7 +1858,7 @@
                 </zone>
                 <zone forceUpdate='true' h='6826' id='33' type-v2='text' w='99038' x='481' y='92181'>
                   <formatted-text>
-                    <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.740 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
+                    <run fontname='Consolas,Courier New,monospace'>Model: XGBoost  |  Test AUC: 0.730 (time split)  |  Dataset: 6,351 videos (Kaggle US)</run>
                     <run>Æ&#10;</run>
                     <run fontname='Consolas,Courier New,monospace'>Source: YouTube Trending (Kaggle datasnaek/youtube-new)</run>
                   </formatted-text>

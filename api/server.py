@@ -14,7 +14,7 @@ Endpoints:
     GET  /docs           -> auto-generated Swagger UI
 
 is_weekend, is_peak_hour and is_power_creator are NOT request fields: they are
-derived from publish_weekday, publish_hour and channel_trending_count.
+derived from publish_weekday, publish_hour and channel_trending_60d.
 """
 
 import sys
@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from src.config import PRE_PUBLISH_FEATURES
 from src.predict import ViralPredictor
 
 app = FastAPI(
@@ -68,10 +69,15 @@ class VideoFeatures(BaseModel):
     channel_trending_count: int = Field(
         default=0, ge=0,
         description="How many of the channel's earlier videos trended (0 = new channel)")
+    channel_trending_60d: Optional[int] = Field(
+        default=None, ge=0,
+        description="How many of those trended in the last 60 days (defaults to "
+                    "channel_trending_count). 5 or more = power creator.")
     channel_avg_views: Optional[float] = Field(
         default=None, ge=0,
-        description="Mean views of those earlier videos. Ignored when channel_trending_count is 0 "
-                    "(the platform average is used, as in training).")
+        description="Typical (median) views of those earlier videos. The model compares it with "
+                    "the platform's recent level on a log scale. Ignored when "
+                    "channel_trending_count is 0 (treated as platform level, as in training).")
     channel_avg_engagement: Optional[float] = Field(
         default=None, ge=0.0, le=1.0,
         description="Mean engagement rate of those earlier videos. Same fallback rule.")
@@ -115,20 +121,22 @@ def model_info():
     """Model metadata and the metrics saved by the last training run."""
     predictor = get_predictor()
     s = predictor.summary
-    deployed = s.get("deployed_model", "XGBoost")
+    deployed = predictor.model_name
     return {
         "model":            deployed,
         "task":             "Binary classification: will a trending video reach the top 25% of views among videos trending in the same month?",
         "target": s.get("split", {}).get("target"),
         "split":            s.get("split", {}),
         "test_metrics":     s.get("models", {}).get(deployed, {}),
-        "category_baseline_auc": s.get("category_baseline_auc"),
+        "category_baseline": s.get("category_baseline"),
+        "selection":        s.get("selection", {}),
+        "calibration":      s.get("calibration", {}),
         "decision_threshold": predictor.threshold,
         "decision_threshold_method": s.get("decision_threshold_method"),
         "training_dataset": s.get("dataset", {}),
         "categories":       predictor.categories,
-        "features":         list(predictor.model.get_booster().feature_names or []),
-        "feature_importance_gain": predictor.get_feature_importance(),
+        "features":         list(PRE_PUBLISH_FEATURES),
+        "feature_importance_shap": predictor.get_feature_importance(),
         "top_features_shap": s.get("top_features", []),
     }
 

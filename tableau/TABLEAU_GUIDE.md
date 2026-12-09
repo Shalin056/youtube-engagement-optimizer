@@ -354,7 +354,7 @@ Now put everything together on one page.
 21. From the left panel, drag **"Text"** (under Objects at the bottom of the left panel) to a corner
 22. Double-click it → type:
     ```
-    Model: XGBoost  |  Test AUC: 0.740 (time split)  |  Dataset: 6,351 videos (Kaggle US)
+    Model: Mean ensemble (LR+RF+XGB)  |  Test AUC: 0.718, AP: 0.513 (time split)  |  Dataset: 6,351 videos (Kaggle US)
     Source: Kaggle datasnaek/youtube-new (US trending, Nov 2017 - Jun 2018)
     ```
 23. Font size 10, color `#666666` (grey)

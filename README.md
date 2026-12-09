@@ -8,14 +8,19 @@ a REST API, a SQL metrics suite, and a Tableau dashboard.
 
 ## 🎯 What This Project Does
 
-Predicts whether a trending YouTube video will reach the **top 25% of views among videos that
-trended in the same month**, using only information available **before** it is published
-(category, tags, publish time, and the channel's track record up to that moment). No likes,
-views, or comments of the video itself are used as inputs.
+Predicts whether a trending YouTube video will reach the **top 25% of first-day views among
+videos that first trended in the same month**, using only information available **before** it is
+published (category, tags, publish time, and the channel's track record up to that moment). No
+likes, views, or comments of the video itself are used as inputs.
 
-**Deployed model:** XGBoost · TimeSeriesSplit CV AUC **0.753 ± 0.025** · test AUC **0.740** on the
-latest 20% of videos · **+0.07 AUC over a category-only baseline** (0.673) · tuned decision
-threshold 0.29 (recall 0.86)
+**Deployed model:** mean of Logistic Regression, Random Forest and XGBoost (chosen by a rule fixed
+in advance: best CV average precision) · CV AP **0.609 ± 0.041** · US test AP **0.513** (95% CI
+0.462–0.569), AUC **0.718** (0.686–0.751) · **+0.105 AUC / +0.212 AP over a category-only baseline**
+(95% CIs +0.067 to +0.146 / +0.167 to +0.261) · decision threshold 0.310
+
+**Independent replication** (same frozen protocol, never-seen countries, run once):
+Canada AUC **0.871** (0.861–0.883) · Great Britain AUC **0.749** (0.708–0.792) — both beat their
+category baselines with 95% CIs well above zero.
 
 ### How the evaluation is kept honest
 
@@ -23,17 +28,24 @@ threshold 0.29 (recall 0.86)
 |---|---|
 | Inputs must be known before publishing | Only `PRE_PUBLISH_FEATURES` ([src/config.py](src/config.py)); a test asserts no overlap with post-publish columns |
 | Channel features may only use the past | `add_channel_history_features` ([src/features.py](src/features.py)): a video sees only its channel's earlier videos **whose stats had already been recorded** (end of their stats day) when it went live. Verified against a brute-force check |
-| One row per video | The Kaggle file repeats a video on every day it trends (40,949 rows → **6,351 videos**); the loader keeps one row each, so no video is on both sides of the split |
+| Channel features must not drift | `channel_rel_views` measures each earlier video against the platform's typical views in the 14 days before it was recorded (log scale); the trending count uses a fixed 60-day window (`channel_trending_60d`) instead of all history, which grows with the data |
+| One row per video, first-day stats | The Kaggle file repeats a video on every day it trends (40,949 rows → **6,351 videos**); the loader keeps the **first** trending day, so a video's numbers don't depend on how long it stayed on the list, and no video is on both sides of the split |
 | The model is judged on the future | Time-based split: earliest 80% of videos train (→ 2018-03-28), latest 20% test (2018-03-28 → 2018-06-14) |
-| The label must not drift or leak | View counts are last-trending-day snapshots, and from March 2018 videos stayed on the list ~2× longer (median views up 4–5×). So viral = top 25% **within the trending month**, computed separately inside train and test |
-| No tuning on the test set | Model selection, XGBoost hyperparameters and the decision threshold all come from `TimeSeriesSplit` CV inside the training period |
+| The label must not drift or leak | First-day views still rose over the period (monthly cutoffs 0.44 M → 1.95 M). So viral = top 25% **within the trending month**, computed separately inside train and test |
+| No tuning on the test set | The protocol (v6) was written down before it was run. Model selection (mean average precision on `TimeSeriesSplit` folds 2–5), XGBoost hyperparameters and the decision threshold all come from the training period |
+| The US test set is not trusted alone | It was looked at many times during development, so the verdict is a **one-shot replication on Canada and Great Britain** ([src/replicate.py](src/replicate.py)) plus a monthly walk-forward evaluation |
+| Claims come with uncertainty | Paired bootstrap (2,000 resamples) of every test AUC and AP and of each model-vs-model difference |
 
 > **Methodology history.** v1 computed channel averages over the whole dataset (a video's own
 > views leaked into its features; reported AUC 0.771). v2 fit them on a random training split
 > (AUC 0.622; training rows still saw their own views). v3 added causal as-of history and a time
 > split on synthetic data (AUC 0.712 ≈ category baseline, by construction of the generator).
-> v4 (current) runs on the real Kaggle data with a drift-free cohort target. Full story:
-> [the project handbook](YouTube_Engagement_Viral_Prediction_Handbook.md).
+> v4 moved to the real Kaggle data with a drift-free cohort target (test AUC 0.740, but its
+> probabilities were no better than a constant guess, because raw channel views drifted).
+> v5 measured channel views relative to their contemporaries (test 0.730, +0.058 over the baseline),
+> but its final-day label mixed popularity with time spent on the list. v6 (current) uses first-day
+> stats, a 60-day channel count and a pre-registered selection rule: US test 0.718 but **+0.105 over
+> the baseline**, replicated in Canada and Great Britain. Full story: [the project handbook](YouTube_Engagement_Viral_Prediction_Handbook.md).
 
 ---
 
@@ -41,36 +53,56 @@ threshold 0.29 (recall 0.86)
 
 | Finding | Result |
 |---|---|
-| #1 predictor | The channel's past average views (SHAP 1.03 — ~6× the next feature) |
-| Category | Music has the highest viral rate (45%), News & Politics the lowest (8%); category alone gives AUC 0.67 |
-| Prolific ≠ viral | Channels with ≥ 5 earlier trending videos are viral **less** often: 22.0% vs 26.5% (95% CI −6.7 to −2.2 pts, χ² p = 0.0001) — shows and news outlets post many mid-sized videos |
-| Publish hour | Viral rate differs by hour (χ² p = 0.0001), highest around 05:00 UTC (US evening); the classic 14–17 UTC "peak window" gives no view advantage (p = 0.83) |
-| Tags | Weak positive effect: ρ = 0.05 (p < 0.001); viral rate 22% with ≤ 15 tags vs 28% with 21+; strongest in Sports (ρ = 0.34) |
+| #1 predictor | How big the channel's earlier videos were vs their contemporaries: 57% of the model's SHAP importance in the US; also #1 in Canada and Great Britain |
+| Category | On first-day views Gaming (41% viral), Comedy (36%), Film & Animation (36%) and Music (34%) lead; News & Politics (9%) and Travel (7%) trail; category alone gives AUC 0.61 |
+| Prolific ≠ viral | Channels with ≥ 5 trending videos in the previous 60 days are viral as often as others (25.8% vs 24.8%, 95% CI −1.5 to +3.5 pts, p = 0.46). *How big* past videos were matters, not *how many* |
+| Publish hour | Viral rate differs by hour (χ² p = 0.0006); the classic 14–17 UTC "peak window" gives no view advantage (p = 0.99) |
+| Tags | Weak positive effect: ρ = 0.085 (p < 0.001); viral rate ≈ 20% with ≤ 10 tags vs 28–30% with 21+; clear only in Sports (ρ = 0.34) |
 | Time to trend | Fast in every category: median 1–3 days, 92–98% within a week |
-| Data drift | Median final views rose 4–5× from March 2018 as videos stayed on the list longer — the reason for the monthly cohort target |
-| Business value | The top 5% of videos by score are viral at 68% precision — **2.7× random**; top 10%: 58% (2.3×) |
+| Why first-day stats | Final-day views mixed popularity with time on the list: from March 2018 US videos stayed 9–12 days instead of 4–6, newcomers 12–16 days, and June videos were cut off when collection ended |
+| Newcomers (US only) | Videos from channels with no history are under-predicted in the US test period (0.21 vs 0.32 actual, in every walk-forward month) but **not** in Canada (0.25 vs 0.27) or Great Britain (0.25 vs 0.26) — a US-specific shift, not a general flaw |
+| Business value | The top 5% of videos by score are viral at 75% precision — **3.0× random**; top 10%: 63% (2.5×) |
 
 ---
 
 ## 🤖 ML Models
 
-Test = latest 20% of videos (1,270); CV = `TimeSeriesSplit(5)` within the training period (5,081).
+US test = latest 20% of videos (1,270); CV = `TimeSeriesSplit(5)` within the training period
+(5,081), folds 2–5 (fold 1 is the warm-up). **The selection used only the CV column.**
 
-| Model | Test AUC | Test AP | CV AUC |
+| Model | CV AP | Test AP (95% CI) | Test AUC (95% CI) |
 |---|---|---|---|
-| Logistic Regression (one-hot category + scaling, in a Pipeline) | 0.7528 | 0.496 | 0.734 ± 0.048 |
-| Random Forest | 0.7492 | 0.493 | 0.746 ± 0.025 |
-| **XGBoost (deployed)** | 0.7401 | 0.481 | **0.753 ± 0.025** |
-| Category-rate baseline | 0.6729 | — | — |
+| Logistic Regression (one-hot category + scaling, in a Pipeline) | 0.592 ± 0.043 | 0.508 (0.454–0.565) | 0.715 (0.683–0.749) |
+| Random Forest | 0.600 ± 0.031 | 0.491 (0.439–0.549) | 0.720 (0.690–0.751) |
+| XGBoost (`max_depth=4`, `min_child_weight=20`, 200 trees) | 0.601 ± 0.038 | 0.502 (0.451–0.558) | 0.712 (0.680–0.744) |
+| **Mean ensemble (deployed)** | **0.609 ± 0.041** | **0.513 (0.462–0.569)** | **0.718 (0.686–0.751)** |
+| Category-rate baseline | — | 0.301 (0.268–0.340) | 0.613 (0.581–0.647) |
 
-XGBoost is selected by CV, the pre-declared criterion; the three test AUCs are within noise of
-each other on 1,270 videos. Its settings (`max_depth=2`, 200 trees, learning rate 0.03) come from
-a small grid scored only with training-period CV.
+The four candidates are within noise of each other (paired differences 0.002–0.02); the gain over
+the baseline is large and certain. **Monthly walk-forward** (retrain on everything known before each
+month): AUC 0.740 / 0.712 / 0.761 for Apr / May / Jun 2018, pooled 0.730 (baseline 0.60–0.64).
 
-| Decision threshold | Precision | Recall | F1 |
+**Replication** ([src/replicate.py](src/replicate.py), `data/replication_*.json`): the same code and
+settings, run once on countries never used during development.
+
+| Country | Videos | Selected by the rule | Test AUC (95% CI) | Test AP | Baseline AUC | New channels: predicted vs actual |
+|---|---|---|---|---|---|---|
+| US (seen many times) | 6,351 | Mean ensemble | 0.718 (0.686–0.751) | 0.513 | 0.613 | 0.21 vs 0.32 |
+| **Canada** | 24,427 | XGBoost | **0.871** (0.861–0.883) | 0.729 | 0.627 | 0.25 vs 0.27 |
+| **Great Britain** | 3,272 | Logistic Regression | **0.749** (0.708–0.792) | 0.513 | 0.650 | 0.25 vs 0.26 |
+
+Canada scores higher because its list turns over daily (median 1 day on the list vs 6 in the US),
+so channels have long track records (median 19 earlier videos vs 8): the channel-history feature
+alone reaches AUC 0.84 there.
+
+| Decision threshold (US) | Precision | Recall | F1 |
 |---|---|---|---|
-| 0.50 (default) | 0.426 | 0.520 | 0.468 |
-| **0.29 (tuned on out-of-fold training predictions)** | 0.357 | 0.856 | **0.504** |
+| 0.50 (default) | 0.534 | 0.373 | 0.439 |
+| **0.310 (tuned on out-of-fold training predictions)** | 0.405 | 0.636 | **0.495** |
+
+**Calibration (US):** Brier 0.169 (always guessing the base rate: 0.188); mean prediction 0.32 vs
+0.25 actual — established channels over-predicted (0.34 vs 0.24), channels with no history
+under-predicted (0.21 vs 0.32). Canada is well calibrated (0.26 vs 0.25).
 
 ---
 
@@ -115,10 +147,14 @@ youtube_engagement/
 │   ├── features.py    ← Feature engineering, as-of channel history, cohort target, time split
 │   ├── train.py       ← Training pipeline (run_pipeline / save_artifacts) — sole writer of the summary
 │   ├── predict.py     ← ViralPredictor inference class
-│   └── bi.py          ← Shared descriptive table for SQL + Tableau
+│   ├── models.py      ← MeanEnsemble (importable, so the pickled model loads anywhere)
+│   ├── replicate.py   ← One-shot replication of the frozen protocol on Canada / Great Britain
+│   ├── bi.py          ← Shared descriptive table for SQL + Tableau
+│   └── io_utils.py    ← Atomic, retrying file writes (models, summary, charts)
 │
 ├── api/server.py      ← FastAPI REST API
-├── tests/test_pipeline.py  ← 56 hermetic tests (all passing)
+├── tests/test_pipeline.py  ← 77 tests (all passing): hermetic synthetic suite + real-data regression checks
+├── .github/workflows/tests.yml  ← CI: runs the tests on every push / pull request
 │
 ├── sql/
 │   ├── metrics.sql         ← 11 SQLite queries (window functions, exact medians)
@@ -132,12 +168,14 @@ youtube_engagement/
 │
 ├── data/
 │   ├── USvideos.csv, US_category_id.json  ← Real Kaggle US data (primary source)
+│   ├── CAvideos.csv, GBvideos.csv (+ JSON)  ← Replication data (python data_loader.py --kaggle CA GB)
+│   ├── replication_CA.json, replication_GB.json
 │   ├── youtube_trending.csv     ← Synthetic fallback (used only if the Kaggle file is absent; also used by the tests)
 │   ├── pipeline_summary.json    ← Metrics, threshold and settings from the last training run
 │   └── shap_importance.csv
 │
 ├── models/
-│   ├── xgboost_viral.json
+│   ├── viral_model.pkl          ← the selected model (pickled)
 │   └── label_encoder.pkl
 │
 └── outputs/*.png      ← 22 charts generated by the notebooks
@@ -152,7 +190,8 @@ pip install -r requirements.txt
 
 python data_loader.py --kaggle     # download the real Kaggle US files into data/ (already included)
 python src/train.py                # train, evaluate, save model + summary
-pytest tests/ -v                   # 56 tests
+python data_loader.py --kaggle CA GB && python src/replicate.py   # optional: replication (~201 MB download)
+pytest tests/ -v                   # 77 tests
 
 uvicorn api.server:app --reload --port 8000   # API docs at http://localhost:8000/docs
 
@@ -167,13 +206,18 @@ jupyter notebook notebooks/            # notebooks 01 → 04
 ```bash
 curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" \
   -d '{"category": "Music", "tag_count": 20, "publish_hour": 15, "publish_weekday": 2,
-       "channel_trending_count": 8, "channel_avg_views": 2500000, "channel_avg_engagement": 0.05}'
+       "channel_trending_count": 8, "channel_avg_views": 10000000, "channel_avg_engagement": 0.05}'
 ```
 
 `is_weekend`, `is_peak_hour` and `is_power_creator` are derived by the server from the hour,
-weekday and trending count. A new channel (`channel_trending_count = 0`) automatically gets the
-platform-average fallback used in training. `GET /model/info` returns the metrics, threshold,
-valid categories (16) and feature importance.
+weekday and `channel_trending_60d` (trending videos in the last 60 days; defaults to
+`channel_trending_count`). `channel_avg_views` should be the typical (median) **first-day** views of
+the channel's earlier trending videos; the server compares it with the platform's recent level saved
+at training time (≈ 0.98 M first-day views in June 2018). The example above (a channel whose
+videos typically open at 10 M views) returns probability 0.80, "Very High"; at 1 M (about platform
+level) it is 0.23. A new channel (`channel_trending_count = 0`)
+is treated as platform level, exactly as in training. `GET /model/info` returns the metrics,
+selection rule, threshold, valid categories (16) and SHAP feature importance.
 
 ---
 
@@ -184,9 +228,11 @@ trending rows for 6,351 unique videos from 2,198 channels, 16 categories, collec
 Nov 2017 – Jun 2018. `python data_loader.py --kaggle` downloads the public archive from Kaggle's
 official endpoint and extracts the US files.
 
-The loader keeps **one row per video** (its final stats), records the first trending day as
-`trending_date` and the day those stats were taken as `stats_date` (so channel history only counts
-stats once they were observable), and counts tags from the `tags` column.
+The loader keeps **one row per video** with the stats from its **first** trending day
+(`trending_date` = `stats_date`; channel history counts them from the end of that day), keeps the
+final-day views and the number of days on the list as reference columns (`views_final`,
+`days_on_list`; never model inputs), and counts tags from the `tags` column. Canada and Great
+Britain (`--kaggle CA GB`) are used only for the replication.
 
 If the Kaggle files are absent, every script falls back to a **synthetic dataset** calibrated to
 the Kaggle distributions (`python data_loader.py`). Its views depend on category only, so it is
@@ -197,7 +243,7 @@ useful for testing the pipeline, not for findings.
 ## 🛠 Tech Stack
 
 Python · pandas · scikit-learn · XGBoost · SHAP · SciPy · statsmodels · FastAPI · Pydantic ·
-pytest · SQLite · Tableau (Hyper API) · Jupyter
+pytest · GitHub Actions · SQLite · Tableau (Hyper API) · Jupyter
 
 ---
 

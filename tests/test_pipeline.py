@@ -49,7 +49,7 @@ def small_run():
     from data_loader import generate_dataset
     from src.train import run_pipeline
     raw = generate_dataset(n_rows=4000, seed=1)
-    return run_pipeline(verbose=False, raw=raw, source="synthetic-test")
+    return run_pipeline(verbose=False, raw=raw, source="synthetic-test", shap_sample=60)
 
 
 @pytest.fixture(scope="session")
@@ -57,7 +57,7 @@ def artifacts(small_run, tmp_path_factory):
     """Save the small run's artifacts to a temp folder."""
     from src.train import save_artifacts
     d = tmp_path_factory.mktemp("artifacts")
-    paths = dict(model_path=d / "model.json", le_path=d / "le.pkl",
+    paths = dict(model_path=d / "model.pkl", le_path=d / "le.pkl",
                  shap_path=d / "shap.csv", summary_path=d / "summary.json")
     save_artifacts(small_run, verbose=False, **paths)
     return paths
@@ -147,13 +147,29 @@ class TestKaggleLoader:
         ]}), encoding="utf-8")
         return csv, js
 
-    def test_one_row_per_video_with_final_stats(self, kaggle_files):
+    def test_one_row_per_video_with_first_day_stats(self, kaggle_files):
         from data_loader import load_kaggle_dataset
         df = load_kaggle_dataset(*kaggle_files).set_index("video_id")
         assert len(df) == 3
-        assert df.loc["A", "views"] == 500                 # last appearance
-        assert df.loc["A", "trending_date"] == "18.14.01"  # FIRST trending day
-        assert df.loc["A", "stats_date"] == "18.16.01"     # day the stats were recorded
+        assert df.loc["A", "views"] == 100                 # FIRST appearance (protocol v6)
+        assert df.loc["A", "likes"] == 10
+        assert df.loc["A", "trending_date"] == "18.14.01"  # first trending day
+        assert df.loc["A", "stats_date"] == "18.14.01"     # day the stats were recorded
+        assert df.loc["A", "views_final"] == 500           # reference only, never a feature
+        assert df.loc["A", "days_on_list"] == 3
+        assert df.loc["B", "days_on_list"] == 1
+
+    def test_last_day_stats_option(self, kaggle_files):
+        from data_loader import load_kaggle_dataset
+        df = load_kaggle_dataset(*kaggle_files, stats="last").set_index("video_id")
+        assert df.loc["A", "views"] == 500 and df.loc["A", "stats_date"] == "18.16.01"
+        assert df.loc["A", "trending_date"] == "18.14.01"
+        with pytest.raises(ValueError):
+            load_kaggle_dataset(*kaggle_files, stats="middle")
+
+    def test_region_file_names(self):
+        from data_loader import kaggle_region_files
+        assert kaggle_region_files("gb") == ("GBvideos.csv", "GB_category_id.json")
 
     def test_tags_categories_flags(self, kaggle_files):
         from data_loader import load_kaggle_dataset
@@ -213,7 +229,8 @@ class TestFeatureEngineering:
         df, _ = featured_df
         assert (df["is_weekend"] == (df["publish_weekday"] >= 5)).all()
         assert (df["is_peak_hour"] == df["publish_hour"].between(*PEAK_HOURS_UTC)).all()
-        assert (df["is_power_creator"] == (df["channel_trending_count"] >= POWER_CREATOR_MIN_VIDEOS)).all()
+        assert (df["is_power_creator"] == (df["channel_trending_60d"] >= POWER_CREATOR_MIN_VIDEOS)).all()
+        assert (df["channel_trending_60d"] <= df["channel_trending_count"]).all()
 
     def test_model_features_complete(self, featured_df):
         from src.config import PRE_PUBLISH_FEATURES
@@ -259,6 +276,36 @@ class TestChannelHistory:
         assert out.loc[2, "channel_avg_views"] == 100.0           # NOT 150 (video 1 unobserved)
         assert out.loc[3, "channel_avg_views"] == pytest.approx(700 / 3)
         assert out.loc[3, "channel_avg_engagement"] == pytest.approx(0.7 / 3)
+        # relative views: video 0 has no earlier platform data -> 0; videos 1 and 2
+        # (observed 01-04) are compared with the only earlier observation, video 0
+        rel1, rel2 = np.log1p(200) - np.log1p(100), np.log1p(400) - np.log1p(100)
+        assert out.loc[2, "channel_rel_views"] == pytest.approx(0.0)
+        assert out.loc[3, "channel_rel_views"] == pytest.approx((0 + rel1 + rel2) / 3)
+
+    def test_rel_views_use_only_the_trailing_window(self):
+        from src.features import add_channel_history_features
+        df = _history_frame([
+            ("P", "2018-01-01 10:00", "18.01.01", 1e6, 0.1),   # observed 01-02: outside 14-day window
+            ("P", "2018-01-20 10:00", "18.20.01", 1e2, 0.1),   # observed 01-21: inside the window
+            ("A", "2018-01-25 10:00", "18.25.01", 1e4, 0.1),   # observed 01-26
+            ("A", "2018-02-01 10:00", "18.01.02", 5e4, 0.1),   # sees video 2 only
+        ])
+        out = add_channel_history_features(df)
+        # video 2's reference level = mean log1p(views) observed in [01-12, 01-26) = video 1 only
+        assert out.loc[3, "channel_rel_views"] == pytest.approx(np.log1p(1e4) - np.log1p(1e2))
+
+    def test_trending_60d_counts_only_the_last_60_days(self):
+        from src.features import add_channel_history_features
+        df = _history_frame([
+            ("A", "2018-01-01 10:00", "18.01.01", 100.0, 0.1),   # observed 01-02
+            ("A", "2018-02-01 10:00", "18.01.02", 100.0, 0.1),   # observed 02-02
+            ("A", "2018-03-10 10:00", "18.10.03", 100.0, 0.1),   # observed 03-11; window from 01-09
+            ("A", "2018-03-15 10:00", "18.15.03", 100.0, 0.1),   # window from 01-14
+        ])
+        out = add_channel_history_features(df)
+        assert out["channel_trending_count"].tolist() == [0, 1, 2, 3]
+        # video 2 sees 0 and 1, but 0 (01-02) is older than 60 days; video 3 sees 1 and 2
+        assert out["channel_trending_60d"].tolist() == [0, 1, 1, 2]
 
     def test_later_videos_do_not_change_earlier_features(self):
         from src.features import add_channel_history_features
@@ -276,7 +323,8 @@ class TestChannelHistory:
         a = add_channel_history_features(_history_frame(rows))
         rows[1] = ("A", "2018-01-05 10:00", "18.05.01", 9e9, 0.9)
         b = add_channel_history_features(_history_frame(rows))
-        cols = ["channel_trending_count", "channel_avg_views", "channel_avg_engagement"]
+        cols = ["channel_trending_count", "channel_trending_60d", "channel_avg_views",
+                "channel_rel_views", "channel_avg_engagement"]
         pd.testing.assert_frame_equal(a[cols], b[cols])
 
     def test_new_channel_gets_platform_prior_mean(self):
@@ -291,17 +339,34 @@ class TestChannelHistory:
         assert out.loc[2, "channel_trending_count"] == 0
         assert out.loc[2, "channel_avg_views"] == pytest.approx(200.0)
         assert out.loc[2, "channel_avg_engagement"] == pytest.approx(0.2)
+        assert out.loc[2, "channel_rel_views"] == 0.0              # new channel = platform level
 
     def test_matches_brute_force_on_synthetic_data(self, featured_df):
         from src.features import _stats_observed_time
+        from src.config import CHANNEL_REL_WINDOW_DAYS, CHANNEL_COUNT_WINDOW_DAYS
         df, _ = featured_df
         obs = _stats_observed_time(df)
+        lv = np.log1p(df["views"].astype(float))
+        window = pd.Timedelta(days=CHANNEL_REL_WINDOW_DAYS)
+
+        def rel(j):  # views of video j relative to the platform just before it was observed
+            t = obs.iloc[j]
+            win = (obs < t) & (obs >= t - window)
+            ref = lv[win].mean() if win.any() else (lv[obs < t].mean() if (obs < t).any() else lv.iloc[j])
+            return lv.iloc[j] - ref
+
         rng = np.random.default_rng(3)
         for i in rng.choice(len(df), 60, replace=False):
             seen = (df["channel_title"] == df["channel_title"].iloc[i]) & (obs < df["publish_time"].iloc[i])
             assert df["channel_trending_count"].iloc[i] == seen.sum()
+            recent = seen & (obs >= df["publish_time"].iloc[i] - pd.Timedelta(days=CHANNEL_COUNT_WINDOW_DAYS))
+            assert df["channel_trending_60d"].iloc[i] == recent.sum()
             if seen.sum():
                 assert df["channel_avg_views"].iloc[i] == pytest.approx(df.loc[seen, "views"].mean())
+                expected = np.mean([rel(j) for j in np.flatnonzero(seen.to_numpy())])
+                assert df["channel_rel_views"].iloc[i] == pytest.approx(expected)
+            else:
+                assert df["channel_rel_views"].iloc[i] == 0.0
 
     def test_idempotent_and_order_preserving(self, featured_df):
         from src.features import add_channel_history_features
@@ -309,6 +374,7 @@ class TestChannelHistory:
         again = add_channel_history_features(df)
         assert (again["video_id"].values == df["video_id"].values).all()
         pd.testing.assert_series_equal(again["channel_avg_views"], df["channel_avg_views"])
+        pd.testing.assert_series_equal(again["channel_rel_views"], df["channel_rel_views"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -409,15 +475,94 @@ class TestTraining:
         lr = make_models()["Logistic Regression"]
         assert "prep" in lr.named_steps
 
+    def test_four_candidates_and_selection_rule(self, small_run):
+        from src.config import ENSEMBLE_NAME, SELECTION_METRIC
+        res = small_run["results"]
+        assert set(res) == {"Logistic Regression", "Random Forest", "XGBoost", ENSEMBLE_NAME}
+        # the selected model is the one with the best CV score on the pre-registered metric
+        best = max(res, key=lambda n: res[n]["cv"][SELECTION_METRIC])
+        assert small_run["selected"] == best == small_run["summary"]["deployed_model"]
+
+    def test_cv_skips_warmup_fold(self, small_run):
+        from sklearn.model_selection import TimeSeriesSplit
+        from src.config import CV_SPLITS, CV_SKIP_FOLDS
+        cv = small_run["results"]["XGBoost"]["cv"]
+        assert len(cv["fold_ap"]) == len(cv["fold_auc"]) == CV_SPLITS
+        assert cv["ap"] == pytest.approx(np.mean(cv["fold_ap"][CV_SKIP_FOLDS:]), abs=1e-4)
+        folds = list(TimeSeriesSplit(CV_SPLITS).split(small_run["X_train"]))
+        assert len(cv["oof_y"]) == sum(len(va) for _, va in folds[CV_SKIP_FOLDS:])
+
+    def test_mean_ensemble_averages_members_and_pickles(self, small_run):
+        import pickle
+        from src.models import MeanEnsemble
+        from src.config import ENSEMBLE_NAME
+        ens = small_run["results"][ENSEMBLE_NAME]["model"]
+        assert isinstance(ens, MeanEnsemble) and len(ens.estimators_) == 3
+        X = small_run["X_test"].head(50)
+        members = np.mean([e.predict_proba(X)[:, 1] for e in ens.estimators_], axis=0)
+        np.testing.assert_allclose(ens.predict_proba(X)[:, 1], members)
+        again = pickle.loads(pickle.dumps(ens))
+        np.testing.assert_allclose(again.predict_proba(X), ens.predict_proba(X))
+
+    def test_walk_forward_trains_only_on_earlier_months(self, small_run):
+        wf = small_run["summary"]["walk_forward"]
+        months = [m["month"] for m in wf["months"]]
+        assert months == sorted(months) and len(months) >= 1
+        sizes = [m["train_videos"] for m in wf["months"]]
+        assert sizes == sorted(sizes)
+        df = small_run["df"]
+        from src.features import trending_cohort
+        cohort = trending_cohort(df)
+        for m in wf["months"]:
+            assert m["train_videos"] == int((cohort < m["month"]).sum())
+            assert 0.5 < m["auc"] <= 1.0
+
     def test_summary_schema(self, small_run):
         s = small_run["summary"]
-        for key in ["dataset", "split", "models", "category_baseline_auc", "deployed_model",
-                    "decision_threshold", "test_metrics", "channel_fallback", "top_features"]:
+        for key in ["protocol", "dataset", "split", "selection", "models", "category_baseline",
+                    "bootstrap", "calibration", "walk_forward", "deployed_model", "decision_threshold",
+                    "test_metrics", "channel_fallback", "feature_importance", "top_features"]:
             assert key in s, key
+        dep = s["deployed_model"]
+        ci = s["bootstrap"]["results"][dep]
+        assert ci["auc_ci"][0] <= s["models"][dep]["test_auc"] <= ci["auc_ci"][1]
+        assert ci["ap_ci"][0] <= s["models"][dep]["test_ap"] <= ci["ap_ci"][1]
+        assert "diff_vs_Category baseline" in ci
+        assert s["feature_importance"] and abs(sum(s["feature_importance"].values()) - 1) < 0.01
+        assert "platform_log_views_level" in s["channel_fallback"]
         assert 0.05 <= s["decision_threshold"] <= 0.95
         tm = s["test_metrics"]["tuned"]
         assert tm["flagged"] >= tm["true_positives"]
         json.dumps(s)  # must be JSON-serialisable
+
+    def test_bootstrap_compare_is_paired_and_sensible(self):
+        from src.train import bootstrap_compare
+        rng = np.random.default_rng(0)
+        y = rng.integers(0, 2, 400)
+        good = y + rng.normal(0, 0.5, 400)          # informative scorer
+        noise = rng.normal(0, 1, 400)               # random scorer
+        out = bootstrap_compare(y, {"good": good, "noise": noise}, reference="good", n_boot=300)
+        lo, hi = out["good"]["auc_ci"]
+        assert lo < hi and lo > 0.8
+        for metric in ("auc", "ap"):
+            d = out["good"]["diff_vs_noise"][metric]
+            assert d["ci"][0] > 0 and d["p_le_0"] == 0.0
+        same = bootstrap_compare(y, {"a": good, "b": good}, reference="a", n_boot=50)
+        for metric in ("auc", "ap"):   # identical scorers: the paired difference is exactly 0
+            assert same["a"]["diff_vs_b"][metric]["ci"] == [0.0, 0.0]
+
+    def test_calibration_summary(self):
+        from src.train import calibration_summary
+        y = np.array([0, 0, 0, 1])
+        out = calibration_summary(y, np.full(4, 0.25), {"first_two": np.array([1, 1, 0, 0], bool)})
+        assert out["brier"] == out["brier_constant_base_rate"] == pytest.approx(0.1875)
+        assert out["mean_predicted"] == 0.25 and out["actual_rate"] == 0.25
+        assert out["first_two"] == {"n": 2, "mean_predicted": 0.25, "actual_rate": 0.0}
+
+    def test_replication_needs_the_region_file(self, tmp_path):
+        from src.replicate import replicate
+        with pytest.raises(FileNotFoundError):
+            replicate("CA", data_dir=tmp_path, verbose=False)
 
     def test_saved_summary_matches_run(self, artifacts, small_run):
         saved = json.loads(Path(artifacts["summary_path"]).read_text(encoding="utf-8"))
@@ -457,10 +602,29 @@ class TestPredictor:
         assert X["is_weekend"].iloc[0] == 0 and X["is_peak_hour"].iloc[0] == 0
         assert X["is_power_creator"].iloc[0] == 0
 
+    def test_power_creator_uses_the_60_day_count(self, predictor):
+        X = predictor._encode_input(SAMPLE)                          # 60d defaults to the total
+        assert X["channel_trending_60d"].iloc[0] == SAMPLE["channel_trending_count"]
+        X = predictor._encode_input({**SAMPLE, "channel_trending_60d": 1})
+        assert X["channel_trending_60d"].iloc[0] == 1 and X["is_power_creator"].iloc[0] == 0
+        with pytest.raises(ValueError):                              # cannot exceed the total
+            predictor._encode_input({**SAMPLE, "channel_trending_60d": 99})
+
+    def test_feature_importance_from_saved_shap(self, predictor, small_run):
+        assert predictor.get_feature_importance() == small_run["summary"]["feature_importance"]
+        assert predictor.model_name == small_run["selected"]
+
     def test_new_channel_uses_fallback(self, predictor):
         X = predictor._encode_input({**SAMPLE, "channel_trending_count": 0,
-                                     "channel_avg_views": 1e9})
-        assert X["channel_avg_views"].iloc[0] == pytest.approx(predictor.fallback_views)
+                                     "channel_avg_views": 1e9, "channel_avg_engagement": 0.9})
+        assert X["channel_rel_views"].iloc[0] == 0.0
+        assert X["channel_avg_engagement"].iloc[0] == pytest.approx(predictor.fallback_engagement)
+
+    def test_channel_views_relative_to_saved_platform_level(self, predictor, small_run):
+        level = small_run["summary"]["channel_fallback"]["platform_log_views_level"]
+        assert predictor.platform_level == pytest.approx(level)
+        X = predictor._encode_input(SAMPLE)
+        assert X["channel_rel_views"].iloc[0] == pytest.approx(np.log1p(2_500_000) - level)
 
     def test_unknown_category_rejected(self, predictor):
         with pytest.raises(ValueError):
@@ -479,7 +643,7 @@ class TestPredictor:
     def test_missing_model_raises(self, tmp_path):
         from src.predict import ViralPredictor
         with pytest.raises(FileNotFoundError):
-            ViralPredictor(model_path=tmp_path / "nope.json")
+            ViralPredictor(model_path=tmp_path / "nope.pkl")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -503,6 +667,9 @@ class TestAPI:
     def test_validation_errors(self, client):
         assert client.post("/predict", json={"publish_hour": 24}).status_code == 422
         assert client.post("/predict", json={"channel_trending_count": -1}).status_code == 422
+        assert client.post("/predict", json={"channel_trending_60d": -1}).status_code == 422
+        assert client.post("/predict", json={"channel_trending_count": 1,
+                                             "channel_trending_60d": 5}).status_code == 422
         assert client.post("/predict", json={"category": "Nope"}).status_code == 422
 
     def test_batch(self, client):
@@ -515,7 +682,9 @@ class TestAPI:
         info = client.get("/model/info").json()
         assert info["decision_threshold"] == predictor.threshold
         assert info["categories"] == predictor.categories
-        assert "auc" in info["test_metrics"]
+        assert "test_auc" in info["test_metrics"] and "test_ap" in info["test_metrics"]
+        assert info["model"] == predictor.model_name
+        assert set(info["features"]) == set(info["feature_importance_shap"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -566,6 +735,87 @@ class TestConfig:
         assert "publish_month" not in PRE_PUBLISH_FEATURES
 
     def test_settings_valid(self):
-        from src.config import VIRAL_QUANTILE, TEST_SIZE, CV_SPLITS, DEPLOYED_MODEL
+        from src.config import (VIRAL_QUANTILE, TEST_SIZE, CV_SPLITS, CV_SKIP_FOLDS, SELECTION_METRIC,
+                                KAGGLE_STATS, MODEL_PATH)
         assert 0.5 <= VIRAL_QUANTILE < 1 and 0 < TEST_SIZE < 0.5 and CV_SPLITS >= 2
-        assert DEPLOYED_MODEL == "XGBoost"
+        assert 0 <= CV_SKIP_FOLDS < CV_SPLITS - 1
+        assert SELECTION_METRIC == "ap" and KAGGLE_STATS == "first"   # protocol v6 (pre-registered)
+        assert MODEL_PATH.suffix == ".pkl"
+
+    def test_raw_channel_views_not_a_model_feature(self):
+        """Raw channel_avg_views drifts with trending-stay length; the model uses channel_rel_views."""
+        from src.config import PRE_PUBLISH_FEATURES
+        assert "channel_rel_views" in PRE_PUBLISH_FEATURES
+        assert "channel_avg_views" not in PRE_PUBLISH_FEATURES
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 9. Real Kaggle data (skipped when data/USvideos.csv is absent)
+# ─────────────────────────────────────────────────────────────────────────────
+
+_KAGGLE = Path(__file__).resolve().parent.parent / "data" / "USvideos.csv"
+real_data = pytest.mark.skipif(not _KAGGLE.exists(), reason="real Kaggle file not present")
+
+
+@pytest.fixture(scope="module")
+def real_run():
+    from src.train import run_pipeline
+    return run_pipeline(verbose=False)
+
+
+@real_data
+class TestRealData:
+    """Guards the real-data results and the committed artifacts against silent regressions."""
+
+    def test_loader_dedupes_to_one_row_per_video(self):
+        from data_loader import load_kaggle_dataset
+        df = load_kaggle_dataset(_KAGGLE, _KAGGLE.with_name("US_category_id.json"))
+        assert len(df) == 6351 and df["video_id"].is_unique
+        assert df["category"].nunique() == 16 and not (df["category"] == "Unknown").any()
+        assert (df["stats_date"] == df["trending_date"]).all()         # first-day stats
+        assert (df["views_final"] >= df["views"]).mean() > 0.99      # views only grow (rare recounts)
+        assert df["days_on_list"].min() >= 1
+
+    def test_labels_have_no_drift(self, real_run):
+        for frame in (real_run["df_train"], real_run["df_test"]):
+            assert 0.24 <= frame["viral"].mean() <= 0.26
+            rates = frame.groupby("trending_cohort")["viral"].mean()
+            assert rates.between(0.22, 0.28).all(), rates.to_dict()
+
+    def test_model_beats_category_baseline_with_confidence(self, real_run):
+        s = real_run["summary"]
+        dep = s["deployed_model"]
+        # v6 run: CV AP 0.609, test AP 0.513, test AUC 0.718 (floors leave a margin)
+        assert s["models"][dep]["cv_ap"] >= 0.57 and s["models"][dep]["test_ap"] >= 0.46
+        assert s["models"][dep]["test_auc"] >= 0.69
+        gain = s["bootstrap"]["results"][dep]["diff_vs_Category baseline"]
+        assert gain["ap"]["ci"][0] > 0 and gain["auc"]["ci"][0] > 0, gain   # 95% CIs exclude 0
+
+    def test_walk_forward_beats_baseline_every_month(self, real_run):
+        wf = real_run["summary"]["walk_forward"]
+        assert len(wf["months"]) >= 3 and wf["pooled"]["auc"] >= 0.70
+        for m in wf["months"]:
+            assert m["auc"] > m["baseline_auc"], m
+
+    def test_probabilities_beat_constant_guess(self, real_run):
+        c = real_run["summary"]["calibration"]
+        assert c["brier"] < c["brier_constant_base_rate"]
+        assert abs(c["mean_predicted"] - c["actual_rate"]) < 0.08
+
+    def test_committed_artifacts_match_a_fresh_run(self, real_run):
+        """Fails if models/ or data/pipeline_summary.json are stale: re-run src/train.py."""
+        import pickle
+        from src.config import SUMMARY_PATH, MODEL_PATH
+        saved = json.loads(Path(SUMMARY_PATH).read_text(encoding="utf-8"))
+        fresh = real_run["summary"]
+        if saved.get("environment") != fresh["environment"]:
+            pytest.skip(f"artifacts were built with {saved.get('environment')}; this environment is "
+                        f"{fresh['environment']} - exact numbers can differ across library versions")
+        assert saved["models"] == fresh["models"]
+        assert saved["decision_threshold"] == fresh["decision_threshold"]
+        assert saved["channel_fallback"] == json.loads(json.dumps(fresh["channel_fallback"]))
+        assert saved["deployed_model"] == fresh["deployed_model"]
+        with open(MODEL_PATH, "rb") as f:
+            model = pickle.load(f)
+        np.testing.assert_allclose(model.predict_proba(real_run["X_test"])[:, 1],
+                                   real_run["results"][fresh["deployed_model"]]["proba"], atol=1e-6)

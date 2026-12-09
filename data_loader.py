@@ -315,24 +315,31 @@ def _to_bool(series: pd.Series) -> pd.Series:
     return series.astype(str).str.strip().str.lower().isin(["true", "1"])
 
 
-def load_kaggle_dataset(csv_path, category_json_path=None) -> pd.DataFrame:
+def load_kaggle_dataset(csv_path, category_json_path=None, stats: str = "first") -> pd.DataFrame:
     """
-    Load the real Kaggle USvideos.csv and normalise it to RAW_COLUMNS.
+    Load a Kaggle <region>videos.csv and normalise it to RAW_COLUMNS.
 
-    - The Kaggle file has one row per video PER TRENDING DAY, so the same
-      video appears many times. Keeping duplicates would put the same video
-      on both sides of a train/test split, so this keeps ONE row per video:
-      its final appearance (latest stats), with `trending_date` set to the
-      FIRST day it trended (so days-to-trend is measured correctly) and an
-      extra `stats_date` column = the day those final stats were recorded.
-      Channel-history features use `stats_date` so a video's views only count
-      as "known" after they were actually observed.
+    - The Kaggle file has one row per video PER TRENDING DAY. Keeping
+      duplicates would put the same video on both sides of a train/test split,
+      so this keeps ONE row per video.
+    - stats="first" (default, protocol v6): the stats from the video's FIRST
+      trending day. Every video has them, they are measured at a comparable
+      point (entry to the list), and they do not depend on how long the video
+      then stayed on the list or on the collection ending while it was still
+      trending. stats="last": the final appearance (protocol v1-v5).
+    - `trending_date` is always the FIRST trending day; `stats_date` is the day
+      the kept stats were recorded (channel history uses it, so a video's views
+      only count as "known" after they were observed).
+    - Extra reference columns (never model inputs): `views_final` (views on the
+      last trending day) and `days_on_list` (number of trending days).
     - `tag_count` is derived from the pipe-separated `tags` column
       ("[none]" means zero tags).
-    - `category` is mapped from `category_id` using US_category_id.json when
-      given; otherwise it is "Category <id>".
+    - `category` is mapped from `category_id` using <region>_category_id.json
+      when given; otherwise it is "Category <id>".
     """
-    raw = pd.read_csv(csv_path)
+    if stats not in ("first", "last"):
+        raise ValueError("stats must be 'first' or 'last'")
+    raw = pd.read_csv(csv_path, encoding="utf-8", encoding_errors="replace")
     required = {"video_id", "trending_date", "channel_title", "category_id",
                 "publish_time", "tags", "views", "likes", "dislikes", "comment_count"}
     missing = required - set(raw.columns)
@@ -341,10 +348,15 @@ def load_kaggle_dataset(csv_path, category_json_path=None) -> pd.DataFrame:
 
     raw["_trending_dt"] = pd.to_datetime(raw["trending_date"], format="%y.%d.%m", errors="coerce")
     raw = raw.sort_values(["video_id", "_trending_dt", "views"], kind="mergesort")
-    first_trend = raw.groupby("video_id")["trending_date"].first()
-    df = raw.drop_duplicates("video_id", keep="last").copy()
+    g = raw.groupby("video_id")
+    first_trend = g["trending_date"].first()
+    views_final = pd.to_numeric(g["views"].last(), errors="coerce").fillna(0).astype(np.int64)
+    days_on_list = g["_trending_dt"].nunique()
+    df = raw.drop_duplicates("video_id", keep="first" if stats == "first" else "last").copy()
     df["stats_date"] = df["trending_date"]            # day the kept stats were recorded
     df["trending_date"] = df["video_id"].map(first_trend)
+    df["views_final"] = df["video_id"].map(views_final)
+    df["days_on_list"] = df["video_id"].map(days_on_list).astype(int)
 
     tags = df["tags"].fillna("[none]").astype(str).str.strip()
     df["tag_count"] = np.where(tags.isin(["[none]", ""]), 0, tags.str.count(r"\|") + 1).astype(int)
@@ -366,18 +378,24 @@ def load_kaggle_dataset(csv_path, category_json_path=None) -> pd.DataFrame:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(np.int64)
 
     df = df.dropna(subset=["publish_time"])
-    return df[RAW_COLUMNS + ["stats_date"]].reset_index(drop=True)
+    return df[RAW_COLUMNS + ["stats_date", "views_final", "days_on_list"]].reset_index(drop=True)
 
 
 KAGGLE_DOWNLOAD_URL = "https://www.kaggle.com/api/v1/datasets/download/datasnaek/youtube-new"
 KAGGLE_US_FILES = ("USvideos.csv", "US_category_id.json")
 
 
-def download_kaggle_us(data_dir=None, url: str = KAGGLE_DOWNLOAD_URL) -> list:
+def kaggle_region_files(region: str) -> tuple:
+    """File names of one region in the Kaggle archive, e.g. 'CA' -> CAvideos.csv, CA_category_id.json."""
+    region = region.upper()
+    return (f"{region}videos.csv", f"{region}_category_id.json")
+
+
+def download_kaggle(regions=("US",), data_dir=None, url: str = KAGGLE_DOWNLOAD_URL) -> list:
     """
-    Download the public Kaggle archive (~200 MB, all countries) from Kaggle's
-    official download endpoint and extract ONLY the US files into data/.
-    Returns the written paths.
+    Download the public Kaggle archive (all countries) from Kaggle's official
+    download endpoint into a temporary folder and extract ONLY the requested
+    regions' files into data/. Returns the written paths.
     """
     import tempfile
     import urllib.request
@@ -389,20 +407,27 @@ def download_kaggle_us(data_dir=None, url: str = KAGGLE_DOWNLOAD_URL) -> list:
         archive = Path(tmp) / "youtube-new.zip"
         print(f"Downloading {url} ...")
         urllib.request.urlretrieve(url, archive)
+        written = []
         with zipfile.ZipFile(archive) as z:
-            written = []
-            for name in KAGGLE_US_FILES:
-                target = data_dir / name
-                target.write_bytes(z.read(name))
-                written.append(target)
-                print(f"  wrote {target} ({target.stat().st_size:,} bytes)")
+            for region in regions:
+                for name in kaggle_region_files(region):
+                    target = data_dir / name
+                    target.write_bytes(z.read(name))
+                    written.append(target)
+                    print(f"  wrote {target} ({target.stat().st_size:,} bytes)")
     return written
+
+
+def download_kaggle_us(data_dir=None, url: str = KAGGLE_DOWNLOAD_URL) -> list:
+    """Download and extract only the US files (the project's primary data)."""
+    return download_kaggle(("US",), data_dir=data_dir, url=url)
 
 
 if __name__ == "__main__":
     import sys
     if "--kaggle" in sys.argv:
-        download_kaggle_us()
+        regions = [a.upper() for a in sys.argv[sys.argv.index("--kaggle") + 1:]] or ["US"]
+        download_kaggle(regions)          # e.g. python data_loader.py --kaggle CA GB
         sys.exit(0)
 
     out_path = Path(__file__).resolve().parent / "data" / "youtube_trending.csv"

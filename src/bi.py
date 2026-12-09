@@ -7,8 +7,9 @@ so the two can never disagree.
 
 This table is DESCRIPTIVE, covering the whole period:
   * channel columns are whole-period totals (add_channel_period_stats),
-  * `viral` = top 25% of views within the video's trending month (cohort),
-    computed over the whole dataset.
+  * `views`, `likes`, ... are the video's FIRST trending day stats (on the
+    real Kaggle data, protocol v6), and `viral` = top 25% of those views
+    within the video's trending month (cohort), computed over the whole dataset.
 It is for dashboards and SQL reporting, never for model training (the model
 uses causal channel history and cohort cutoffs computed separately inside
 the train and test periods; see src/train.py).

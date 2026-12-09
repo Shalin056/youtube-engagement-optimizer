@@ -1,0 +1,422 @@
+{
+  "protocol": "v6 (pre-registered; handbook section 9b)",
+  "dataset": {
+    "source": "kaggle-CA",
+    "stats_day": "n/a",
+    "n_rows": 24427,
+    "n_features": 12,
+    "date_range": "2008-01-13 to 2018-06-14",
+    "n_categories": 17,
+    "n_channels": 5062
+  },
+  "split": {
+    "method": "time-based (earliest 80% train, latest 20% test)",
+    "train_rows": 19542,
+    "test_rows": 4885,
+    "train_period": "2008-01-13 to 2018-05-04",
+    "test_period": "2018-05-04 to 2018-06-14",
+    "target": "viral = first-trending-day views >= 75th percentile of videos first trending in the same month",
+    "train_cohort_cutoffs": {
+      "2017-11": 496786,
+      "2017-12": 492513,
+      "2018-01": 445935,
+      "2018-02": 434484,
+      "2018-03": 452298,
+      "2018-04": 508713,
+      "2018-05": 554925
+    },
+    "test_cohort_cutoffs": {
+      "2018-05": 580338,
+      "2018-06": 543089
+    },
+    "train_viral_rate": 0.2501,
+    "test_viral_rate": 0.2502,
+    "test_set_note": "the US test set has been inspected many times during development; treat its numbers as optimistic. The verdict is the replication."
+  },
+  "selection": {
+    "metric": "ap",
+    "cv": "TimeSeriesSplit(5) inside the training period, folds 2-5 (fold 1 = warm-up, reported only)",
+    "selected_model": "XGBoost",
+    "best_by_cv_auc": "Random Forest"
+  },
+  "models": {
+    "Logistic Regression": {
+      "test_auc": 0.8551,
+      "test_ap": 0.6873,
+      "cv_ap": 0.7317,
+      "cv_ap_std": 0.0185,
+      "cv_auc": 0.8777,
+      "cv_auc_std": 0.0096,
+      "cv_fold_ap": [
+        0.6712,
+        0.7612,
+        0.7251,
+        0.7304,
+        0.7104
+      ],
+      "cv_fold_auc": [
+        0.8439,
+        0.8937,
+        0.873,
+        0.8758,
+        0.8683
+      ]
+    },
+    "Random Forest": {
+      "test_auc": 0.8712,
+      "test_ap": 0.7374,
+      "cv_ap": 0.7644,
+      "cv_ap_std": 0.025,
+      "cv_auc": 0.8911,
+      "cv_auc_std": 0.0094,
+      "cv_fold_ap": [
+        0.7058,
+        0.7965,
+        0.7746,
+        0.7585,
+        0.728
+      ],
+      "cv_fold_auc": [
+        0.8713,
+        0.9035,
+        0.8854,
+        0.896,
+        0.8793
+      ]
+    },
+    "XGBoost": {
+      "test_auc": 0.8714,
+      "test_ap": 0.7288,
+      "cv_ap": 0.7665,
+      "cv_ap_std": 0.018,
+      "cv_auc": 0.8905,
+      "cv_auc_std": 0.0079,
+      "cv_fold_ap": [
+        0.7134,
+        0.7912,
+        0.7725,
+        0.7608,
+        0.7416
+      ],
+      "cv_fold_auc": [
+        0.8735,
+        0.9012,
+        0.8874,
+        0.8936,
+        0.8797
+      ]
+    },
+    "Mean ensemble": {
+      "test_auc": 0.8696,
+      "test_ap": 0.7253,
+      "cv_ap": 0.7623,
+      "cv_ap_std": 0.0187,
+      "cv_auc": 0.8899,
+      "cv_auc_std": 0.0089,
+      "cv_fold_ap": [
+        0.711,
+        0.7911,
+        0.7611,
+        0.758,
+        0.7391
+      ],
+      "cv_fold_auc": [
+        0.8728,
+        0.9036,
+        0.8846,
+        0.8915,
+        0.8801
+      ]
+    }
+  },
+  "category_baseline": {
+    "test_auc": 0.6267,
+    "test_ap": 0.3443
+  },
+  "bootstrap": {
+    "n_resamples": 2000,
+    "method": "paired bootstrap over test videos",
+    "results": {
+      "Logistic Regression": {
+        "auc_ci": [
+          0.8432,
+          0.8676
+        ],
+        "ap_ci": [
+          0.6593,
+          0.715
+        ]
+      },
+      "Random Forest": {
+        "auc_ci": [
+          0.8601,
+          0.8829
+        ],
+        "ap_ci": [
+          0.7152,
+          0.7601
+        ]
+      },
+      "XGBoost": {
+        "auc_ci": [
+          0.8608,
+          0.8833
+        ],
+        "ap_ci": [
+          0.7055,
+          0.7535
+        ],
+        "diff_vs_Logistic Regression": {
+          "auc": {
+            "mean": 0.0163,
+            "ci": [
+              0.0118,
+              0.0208
+            ],
+            "p_le_0": 0.0
+          },
+          "ap": {
+            "mean": 0.0413,
+            "ci": [
+              0.0303,
+              0.0523
+            ],
+            "p_le_0": 0.0
+          }
+        },
+        "diff_vs_Random Forest": {
+          "auc": {
+            "mean": 0.0002,
+            "ci": [
+              -0.002,
+              0.0025
+            ],
+            "p_le_0": 0.4365
+          },
+          "ap": {
+            "mean": -0.0085,
+            "ci": [
+              -0.0152,
+              -0.0025
+            ],
+            "p_le_0": 0.998
+          }
+        },
+        "diff_vs_Mean ensemble": {
+          "auc": {
+            "mean": 0.0018,
+            "ci": [
+              0.0,
+              0.0035
+            ],
+            "p_le_0": 0.024
+          },
+          "ap": {
+            "mean": 0.0035,
+            "ci": [
+              -0.0008,
+              0.0077
+            ],
+            "p_le_0": 0.056
+          }
+        },
+        "diff_vs_Category baseline": {
+          "auc": {
+            "mean": 0.2448,
+            "ci": [
+              0.2274,
+              0.2625
+            ],
+            "p_le_0": 0.0
+          },
+          "ap": {
+            "mean": 0.3842,
+            "ci": [
+              0.3593,
+              0.4093
+            ],
+            "p_le_0": 0.0
+          }
+        }
+      },
+      "Mean ensemble": {
+        "auc_ci": [
+          0.8586,
+          0.8813
+        ],
+        "ap_ci": [
+          0.7013,
+          0.7501
+        ]
+      },
+      "Category baseline": {
+        "auc_ci": [
+          0.6092,
+          0.6444
+        ],
+        "ap_ci": [
+          0.3224,
+          0.3685
+        ]
+      }
+    }
+  },
+  "calibration": {
+    "brier": 0.1174,
+    "brier_constant_base_rate": 0.1876,
+    "mean_predicted": 0.2579,
+    "actual_rate": 0.2502,
+    "new_channels": {
+      "n": 637,
+      "mean_predicted": 0.2468,
+      "actual_rate": 0.2747
+    },
+    "established_channels": {
+      "n": 4248,
+      "mean_predicted": 0.2596,
+      "actual_rate": 0.2465
+    }
+  },
+  "walk_forward": {
+    "months": [
+      {
+        "month": "2018-05",
+        "train_videos": 18890,
+        "test_videos": 3824,
+        "auc": 0.8672,
+        "ap": 0.7152,
+        "baseline_auc": 0.6275,
+        "mean_predicted": 0.2635,
+        "actual_rate": 0.25,
+        "new_channels": 548,
+        "new_mean_predicted": 0.2467,
+        "new_actual_rate": 0.2847
+      },
+      {
+        "month": "2018-06",
+        "train_videos": 22714,
+        "test_videos": 1713,
+        "auc": 0.8839,
+        "ap": 0.7664,
+        "baseline_auc": 0.6392,
+        "mean_predicted": 0.2515,
+        "actual_rate": 0.2504,
+        "new_channels": 197,
+        "new_mean_predicted": 0.254,
+        "new_actual_rate": 0.2589
+      }
+    ],
+    "pooled": {
+      "videos": 5537,
+      "auc": 0.8722,
+      "ap": 0.7294
+    }
+  },
+  "deployed_model": "XGBoost",
+  "decision_threshold": 0.38,
+  "decision_threshold_method": "maximises F1 on out-of-fold TimeSeriesSplit predictions (folds 2-5, training period only)",
+  "test_metrics": {
+    "default_0.50": {
+      "threshold": 0.5,
+      "flagged": 1024,
+      "true_positives": 721,
+      "precision": 0.7041,
+      "recall": 0.59,
+      "f1": 0.642,
+      "precision_lift_vs_random": 2.81,
+      "median_views_flagged": 808019.0,
+      "median_views_all_test": 271824.0
+    },
+    "tuned": {
+      "threshold": 0.38,
+      "flagged": 1172,
+      "true_positives": 792,
+      "precision": 0.6758,
+      "recall": 0.6481,
+      "f1": 0.6617,
+      "precision_lift_vs_random": 2.7,
+      "median_views_flagged": 776401.5,
+      "median_views_all_test": 271824.0
+    }
+  },
+  "channel_fallback": {
+    "platform_log_views_level": 12.548223,
+    "level_window_days": 14,
+    "count_window_days": 60,
+    "avg_views": 486051.898309248,
+    "avg_engagement": 0.040540267588228394
+  },
+  "feature_importance": {
+    "channel_rel_views": 0.7698,
+    "publish_hour": 0.0692,
+    "channel_trending_60d": 0.0616,
+    "category_encoded": 0.0428,
+    "channel_avg_engagement": 0.0243,
+    "tag_count": 0.0192,
+    "is_peak_hour": 0.005,
+    "publish_weekday": 0.0042,
+    "is_power_creator": 0.0028,
+    "is_weekend": 0.0011,
+    "has_no_ratings": 0.0,
+    "has_no_comments": 0.0
+  },
+  "feature_importance_method": "share of mean |SHAP| (probability scale, permutation explainer, 300 test videos)",
+  "top_features": [
+    "channel_rel_views",
+    "publish_hour",
+    "channel_trending_60d",
+    "category_encoded",
+    "channel_avg_engagement"
+  ],
+  "environment": {
+    "python": "3.12.9",
+    "numpy": "2.1.3",
+    "pandas": "2.2.3",
+    "scikit-learn": "1.7.2",
+    "xgboost": "3.1.2",
+    "shap": "0.50.0"
+  },
+  "model_path": "models/viral_model.pkl",
+  "replication": {
+    "region": "CA",
+    "selected_model": "XGBoost",
+    "test_auc": 0.8714,
+    "test_auc_ci": [
+      0.8608,
+      0.8833
+    ],
+    "test_ap": 0.7288,
+    "test_ap_ci": [
+      0.7055,
+      0.7535
+    ],
+    "baseline_auc": 0.6267,
+    "baseline_ap": 0.3443,
+    "gain_auc_ci": [
+      0.2274,
+      0.2625
+    ],
+    "gain_ap_ci": [
+      0.3593,
+      0.4093
+    ],
+    "beats_baseline": true,
+    "brier_vs_constant": [
+      0.1174,
+      0.1876
+    ],
+    "new_channels_pred_vs_actual": [
+      0.2468,
+      0.2747
+    ],
+    "established_pred_vs_actual": [
+      0.2596,
+      0.2465
+    ],
+    "walk_forward_pooled": {
+      "videos": 5537,
+      "auc": 0.8722,
+      "ap": 0.7294
+    }
+  }
+}
