@@ -17,6 +17,25 @@ Do this FIRST, before building any charts. It applies to everything you build af
 
 ---
 
+## About the data
+
+The extract is built by `python tableau/build_hyper_extract.py` from the shared descriptive
+table in `src/bi.py` (the same one behind the SQL database). It is **descriptive**:
+
+- **Channel Trending Count / Channel Avg Views / Channel Avg Engagement / Creator Tier** are
+  whole-period totals per channel (how big the channel is over the full Nov 2017 – Jun 2018 window).
+- **Is Viral (Top 25% Views)** = top 25% of views among videos that first trended in the same month
+  (view counts drift upward over the period, so videos are compared with their contemporaries).
+- **Publish Week** in `summary_weekly` is the week a video *first trended* (some real videos were
+  published years before the collection window); **First Trending Date** is in the fact table.
+
+That is right for a dashboard, but it is *not* what the model sees: the model uses only each
+channel's earlier, already-observed videos and a training-period cutoff (see `src/features.py`).
+If `tableauhyperapi` is not installed, the script still writes all five CSVs — connect Tableau to
+`youtube_trending_tableau.csv` (plus the `summary_*.csv` files) instead of the `.hyper` file.
+
+---
+
 ## STEP 0 — Connect your data (if not done yet)
 
 1. You should see the Data Source screen with 5 tables on the left
@@ -36,7 +55,7 @@ These are the 4 big numbers at the top of the dashboard — Total Videos, Avg Vi
 3. It shows "1,483,650" or similar — ignore that number for now
 4. In the Marks panel (left side, below the Columns/Rows bars), click the dropdown that says **"Automatic"** → change it to **"Text"**
 5. Now right-click "Video ID" in the canvas → click **"Measure"** → click **"Count (Distinct)"**
-6. The number now shows **40,500** — that's the total video count
+6. The number now shows **6,351** — that's the total number of unique videos (real Kaggle US data)
 7. Make the number huge: click **"Text"** in the Marks panel → click the three dots (...) → change font size to **72** → Bold → color **White (#FFFFFF)**
 8. Double-click the sheet title area at top → type **"Total Videos"** → change font color to **#999999** (grey), size **14**
 9. Right-click the sheet tab at bottom → Rename → `KPI_Total`
@@ -335,8 +354,8 @@ Now put everything together on one page.
 21. From the left panel, drag **"Text"** (under Objects at the bottom of the left panel) to a corner
 22. Double-click it → type:
     ```
-    Model: XGBoost  |  AUC: 0.771  |  Dataset: 40,500 videos
-    Source: YouTube Trending (Kaggle datasnaek/youtube-new)
+    Model: Mean ensemble (LR+RF+XGB)  |  Test AUC: 0.718, AP: 0.513 (time split)  |  Dataset: 6,351 videos (Kaggle US)
+    Source: Kaggle datasnaek/youtube-new (US trending, Nov 2017 - Jun 2018)
     ```
 23. Font size 10, color `#666666` (grey)
 
@@ -373,7 +392,7 @@ git commit -m "Add Tableau dashboard: treemap, scatter, heatmap, KPI tiles, high
 git push
 ```
 
-Then in your `README.md`, replace the placeholder line with your actual Tableau Public URL:
+Then in your `README.md`, replace the line "A Tableau Public link has not been published yet." with your actual Tableau Public URL:
 ```
 📊 Live Dashboard: https://public.tableau.com/app/profile/YOUR_NAME/viz/YouTubeTrendingVideoAnalytics
 ```
