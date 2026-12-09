@@ -12,9 +12,8 @@
 > present. Every number here was taken from the code, git history, `data/pipeline_summary.json`,
 > executed notebook outputs or the SQL run — not from memory.
 >
-> **Last updated:** 2026-12-08 (end of Session 4) · **Latest commit:** `5a9204a` (Session 2) ·
-> Session 3 and Session 4 work (re-rating, fixes, protocol v6, replication) is **not committed
-> yet**: awaiting the user's go-ahead.
+> **Last updated:** 2026-12-08 (end of Session 4) · **Latest commit:** `c8f2abf` (Sessions 3–4,
+> branch `protocol-v6-replication`, not pushed; `main` is still at `5a9204a`).
 
 ---
 
@@ -106,7 +105,7 @@ history, posting time, tags) and backs each answer with a statistical test.
 | SQL / Tableau | ✅ DB, CSVs and `.hyper` rebuilt on first-day stats; all 11 queries run; footer updated |
 | README / Tableau guide | ✅ Rewritten to the v6 and replication numbers |
 | Quality rating | **9 / 10** (unchanged number, firmer evidence — section 15) |
-| Git | Session 2 committed as `5a9204a`; Sessions 3–4 uncommitted; `models/xgboost_viral.json` staged for deletion (replaced by `viral_model.pkl`) |
+| Git | Session 2 = `5a9204a` on `main`; Sessions 3–4 = `c8f2abf` on branch `protocol-v6-replication` (not pushed, not merged) |
 
 ---
 
@@ -1078,6 +1077,10 @@ in advance; Canada and Great Britain are a fresh exam. Work, in order:
 
 Result: US test AUC 0.730 → **0.718** but gain over baseline **+0.058 → +0.105**; RF gap gone;
 replicated in two countries. Calibration got slightly worse (mean 0.29 → 0.32; O-13).
+
+**4.3 Request: commit.** Sessions 3 and 4 committed together as `c8f2abf` on a new branch
+`protocol-v6-replication` (work is branched off `main` rather than committed to it directly);
+not pushed. The CA/GB CSVs stay out of git (`.gitignore`).
 
 **Rating:** **9/10** — unchanged number, firmer evidence (section 15).
 
