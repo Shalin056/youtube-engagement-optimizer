@@ -1,5 +1,5 @@
 {
-  "protocol": "v6 (pre-registered; handbook section 9b)",
+  "protocol": "v7 (pre-registered; handbook sections 9b and 9c)",
   "dataset": {
     "source": "kaggle",
     "stats_day": "first",
@@ -276,6 +276,35 @@
       "actual_rate": 0.2379
     }
   },
+  "calibration_shifted": {
+    "brier": 0.1626,
+    "brier_constant_base_rate": 0.1881,
+    "mean_predicted": 0.25,
+    "actual_rate": 0.2512,
+    "new_channels": {
+      "n": 194,
+      "mean_predicted": 0.149,
+      "actual_rate": 0.3247
+    },
+    "established_channels": {
+      "n": 1076,
+      "mean_predicted": 0.2682,
+      "actual_rate": 0.2379
+    }
+  },
+  "prior_shift": {
+    "method": "per test month: one log-odds shift so the month's mean probability is 0.25 (labels never used); OOF shifted per fold-month before threshold tuning",
+    "applied": true,
+    "test_month_deltas": {
+      "2018-04": -0.4379,
+      "2018-05": -0.3614,
+      "2018-06": -0.4058
+    },
+    "api_logit_shift": -0.4058,
+    "threshold_raw": 0.31,
+    "threshold_shifted": 0.29
+  },
+  "text_features_used": false,
   "walk_forward": {
     "months": [
       {
@@ -289,7 +318,13 @@
         "actual_rate": 0.2509,
         "new_channels": 94,
         "new_mean_predicted": 0.1991,
-        "new_actual_rate": 0.2766
+        "new_actual_rate": 0.2766,
+        "brier": 0.1645,
+        "brier_shifted": 0.1583,
+        "new_mean_predicted_shifted": 0.1412,
+        "est_mean_predicted": 0.3452,
+        "est_mean_predicted_shifted": 0.2732,
+        "est_actual_rate": 0.2455
       },
       {
         "month": "2018-05",
@@ -302,7 +337,13 @@
         "actual_rate": 0.2505,
         "new_channels": 68,
         "new_mean_predicted": 0.2267,
-        "new_actual_rate": 0.3382
+        "new_actual_rate": 0.3382,
+        "brier": 0.167,
+        "brier_shifted": 0.1638,
+        "new_mean_predicted_shifted": 0.1806,
+        "est_mean_predicted": 0.3081,
+        "est_mean_predicted_shifted": 0.2599,
+        "est_actual_rate": 0.2379
       },
       {
         "month": "2018-06",
@@ -315,39 +356,47 @@
         "actual_rate": 0.253,
         "new_channels": 29,
         "new_mean_predicted": 0.253,
-        "new_actual_rate": 0.4138
+        "new_actual_rate": 0.4138,
+        "brier": 0.1544,
+        "brier_shifted": 0.1524,
+        "new_mean_predicted_shifted": 0.2002,
+        "est_mean_predicted": 0.3123,
+        "est_mean_predicted_shifted": 0.2605,
+        "est_actual_rate": 0.219
       }
     ],
     "pooled": {
       "videos": 1243,
       "auc": 0.7304,
-      "ap": 0.5267
+      "ap": 0.5267,
+      "brier": 0.1643,
+      "brier_shifted": 0.1599
     }
   },
   "deployed_model": "Mean ensemble",
-  "decision_threshold": 0.31,
+  "decision_threshold": 0.29,
   "decision_threshold_method": "maximises F1 on out-of-fold TimeSeriesSplit predictions (folds 2-5, training period only)",
   "test_metrics": {
     "default_0.50": {
       "threshold": 0.5,
-      "flagged": 223,
-      "true_positives": 119,
-      "precision": 0.5336,
-      "recall": 0.373,
-      "f1": 0.4391,
-      "precision_lift_vs_random": 2.12,
-      "median_views_flagged": 1529827.0,
+      "flagged": 144,
+      "true_positives": 89,
+      "precision": 0.6181,
+      "recall": 0.279,
+      "f1": 0.3844,
+      "precision_lift_vs_random": 2.46,
+      "median_views_flagged": 1792607.5,
       "median_views_all_test": 749423.5
     },
     "tuned": {
-      "threshold": 0.31,
-      "flagged": 501,
-      "true_positives": 203,
-      "precision": 0.4052,
-      "recall": 0.6364,
-      "f1": 0.4951,
-      "precision_lift_vs_random": 1.61,
-      "median_views_flagged": 1172038.0,
+      "threshold": 0.29,
+      "flagged": 365,
+      "true_positives": 167,
+      "precision": 0.4575,
+      "recall": 0.5235,
+      "f1": 0.4883,
+      "precision_lift_vs_random": 1.82,
+      "median_views_flagged": 1361565.0,
       "median_views_all_test": 749423.5
     }
   },

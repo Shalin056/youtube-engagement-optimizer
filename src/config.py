@@ -58,7 +58,7 @@ CHANNEL_COUNT_WINDOW_DAYS = 60
 # Pre-publish features: known BEFORE a video goes live. The channel features
 # use only the channel's earlier videos whose stats were already observed
 # (see src/features.py::add_channel_history_features).
-PRE_PUBLISH_FEATURES = [
+BASE_FEATURES = [
     "tag_count",
     "publish_hour",
     "publish_weekday",
@@ -74,6 +74,25 @@ PRE_PUBLISH_FEATURES = [
     "is_power_creator",
     "category_encoded",
 ]
+
+# Protocol v7 (handbook 9c): 13 hand-built text features from the title,
+# description and tags (src/features.py::add_text_features). Adopted only if
+# the pre-registered CV rule says so (USE_TEXT_FEATURES).
+TEXT_FEATURES = [
+    "title_length", "title_word_count", "title_caps_ratio",
+    "title_has_question", "title_has_exclaim", "title_has_number", "title_has_brackets",
+    "title_promo", "title_has_feat", "title_has_vs",
+    "desc_length", "desc_link_count", "tags_mean_len",
+]
+USE_TEXT_FEATURES = False   # v7 rule: CV AP gain +0.0027 < +0.005 required -> not adopted
+
+PRE_PUBLISH_FEATURES = BASE_FEATURES + (TEXT_FEATURES if USE_TEXT_FEATURES else [])
+
+# Protocol v7 (handbook 9c): monthly prior shift. A month's videos are scored
+# together and their log-odds shifted by one constant so the mean probability
+# is 1 - VIRAL_QUANTILE (the label's rate by construction). Set from the
+# pre-registered verdict (Brier better on at least 2 of 3 countries).
+APPLY_PRIOR_SHIFT = True    # v7 verdict: Brier improved in US, CA and GB (3 of 3)
 
 # Post-publish features: only known after the video is live (EDA only)
 POST_PUBLISH_FEATURES = [

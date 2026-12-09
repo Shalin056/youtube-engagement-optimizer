@@ -2,10 +2,10 @@
 replicate.py — One-shot replication of protocol v6 on other countries
 =======================================================================
 Runs the EXACT training protocol frozen on the US data (same features,
-hyperparameters, candidates, selection rule and threshold method; nothing is
-re-tuned) on the Canada and Great Britain files of the same Kaggle dataset,
-which were never looked at during development. The verdict rule (handbook
-section 9b): whatever this shows is reported.
+hyperparameters, candidates, selection rule, threshold method and calibration;
+nothing is re-tuned) on the Canada and Great Britain files of the same Kaggle
+dataset. v6 (handbook 9b) was their first, one-shot use; v7 (9c) used them a
+second time, for the calibration verdict. Whatever this shows is reported.
 
 Run:
     python data_loader.py --kaggle CA GB     # ~201 MB archive; keeps only CA/GB files
@@ -53,6 +53,12 @@ def replicate(region: str, data_dir: Path = DATA_DIR, verbose: bool = True) -> d
         "established_pred_vs_actual": [cal.get("established_channels", {}).get("mean_predicted"),
                                        cal.get("established_channels", {}).get("actual_rate")],
         "walk_forward_pooled": s.get("walk_forward", {}).get("pooled"),
+        "brier_raw_vs_shifted": [cal["brier"], s["calibration_shifted"]["brier"]],
+        "shifted_new_vs_actual": [s["calibration_shifted"].get("new_channels", {}).get("mean_predicted"),
+                                  s["calibration_shifted"].get("new_channels", {}).get("actual_rate")],
+        "shifted_established_vs_actual": [
+            s["calibration_shifted"].get("established_channels", {}).get("mean_predicted"),
+            s["calibration_shifted"].get("established_channels", {}).get("actual_rate")],
     }
     return s
 
@@ -61,7 +67,7 @@ def main(regions=("CA", "GB")) -> dict:
     out = {}
     for region in regions:
         print("=" * 70)
-        print(f"  Replication: {region.upper()} (protocol v6, frozen on US)")
+        print(f"  Replication: {region.upper()} (protocol frozen on US data)")
         print("=" * 70)
         s = replicate(region)
         path = DATA_DIR / f"replication_{region.upper()}.json"

@@ -97,7 +97,51 @@ def engineer_features(df: pd.DataFrame):
         include_lowest=True,
     )
 
+    # ── Text features (pre-publish; protocol v7) ──────────────────────
+    df = add_text_features(df)
+
     return df, le
+
+
+_PROMO = r"\b(?:official|trailer|music video|lyric)"
+_FEAT = r"\b(?:ft|feat)\b"
+_VS = r"\bvs\b"
+
+
+def _tags_mean_len(tags_text: str) -> float:
+    parts = [t.strip().strip('"').strip() for t in str(tags_text).split("|")]
+    parts = [t for t in parts if t]
+    return float(np.mean([len(t) for t in parts])) if parts else 0.0
+
+
+def add_text_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Hand-built text features from the title, description and tags (all known
+    before publishing). The SAME function scores API requests, so training and
+    serving can't disagree. Missing text columns (synthetic data) give the
+    features' empty values (0).
+    """
+    df = df.copy()
+    empty = pd.Series("", index=df.index)
+    title = df.get("title", empty).fillna("").astype(str)
+    desc = df.get("description", empty).fillna("").astype(str)
+    tags = df.get("tags_text", empty).fillna("").astype(str)
+
+    letters = title.str.count(r"[A-Za-z]")
+    df["title_length"]       = title.str.len()
+    df["title_word_count"]   = title.str.split().str.len().fillna(0).astype(int)
+    df["title_caps_ratio"]   = (title.str.count(r"[A-Z]") / letters.where(letters > 0)).fillna(0.0)
+    df["title_has_question"] = title.str.contains("?", regex=False).astype(int)
+    df["title_has_exclaim"]  = title.str.contains("!", regex=False).astype(int)
+    df["title_has_number"]   = title.str.contains(r"\d", regex=True).astype(int)
+    df["title_has_brackets"] = title.str.contains(r"[\(\[]", regex=True).astype(int)
+    df["title_promo"]        = title.str.contains(_PROMO, case=False, regex=True).astype(int)
+    df["title_has_feat"]     = title.str.contains(_FEAT, case=False, regex=True).astype(int)
+    df["title_has_vs"]       = title.str.contains(_VS, case=False, regex=True).astype(int)
+    df["desc_length"]        = desc.str.len()
+    df["desc_link_count"]    = desc.str.count("http")
+    df["tags_mean_len"]      = tags.map(_tags_mean_len)
+    return df
 
 
 # ── Channel features ──────────────────────────────────────────────────────

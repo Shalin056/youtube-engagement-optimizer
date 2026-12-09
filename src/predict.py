@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np
 import pandas as pd
 
+from src.models import apply_logit_shift
 from src.config import (
     MODEL_PATH, LE_PATH, SUMMARY_PATH, PRE_PUBLISH_FEATURES, DEFAULT_DECISION_THRESHOLD,
     PEAK_HOURS_UTC, POWER_CREATOR_MIN_VIDEOS, VIRAL_QUANTILE,
@@ -72,6 +73,8 @@ class ViralPredictor:
         self.base_rate = float(self.summary.get("split", {}).get("train_viral_rate", 1 - VIRAL_QUANTILE))
         fb = self.summary.get("channel_fallback", {})
         self.platform_level = float(fb.get("platform_log_views_level", 0.0))
+        ps = self.summary.get("prior_shift", {})
+        self.logit_shift = float(ps.get("api_logit_shift", 0.0)) if ps.get("applied") else 0.0
         self.fallback_engagement = float(fb.get("avg_engagement", 0.0))
 
     @property
@@ -131,6 +134,11 @@ class ViralPredictor:
         }
         return pd.DataFrame([row])[PRE_PUBLISH_FEATURES]
 
+    def _proba(self, X: pd.DataFrame) -> np.ndarray:
+        """Model probability, with the saved monthly prior shift when training applied it."""
+        p = self.model.predict_proba(X)[:, 1]
+        return apply_logit_shift(p, self.logit_shift) if self.logit_shift else p
+
     def _likelihood_tier(self, proba: float) -> str:
         """Tier by lift over the training viral rate (probabilities are rarely near 1)."""
         lift = proba / self.base_rate if self.base_rate else 0.0
@@ -143,7 +151,7 @@ class ViralPredictor:
     # ── Prediction ─────────────────────────────────────────────────────────
     def predict_single(self, data: dict) -> dict:
         X = self._encode_input(data)
-        proba = float(self.model.predict_proba(X)[0, 1])
+        proba = float(self._proba(X)[0])
         return {
             "viral_probability": round(proba, 4),
             "viral_prediction":  int(proba >= self.threshold),
@@ -156,7 +164,7 @@ class ViralPredictor:
         if not records:
             return []
         X = pd.concat([self._encode_input(r) for r in records], ignore_index=True)
-        probas = self.model.predict_proba(X)[:, 1]
+        probas = self._proba(X)
         return [{
             "viral_probability": round(float(p), 4),
             "viral_prediction":  int(p >= self.threshold),

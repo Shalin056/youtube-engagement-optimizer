@@ -33,6 +33,9 @@ data/*.db
 # The results are kept in data/replication_CA.json and data/replication_GB.json.
 data/CAvideos.csv
 data/GBvideos.csv
+data/DEvideos.csv
+data/FRvideos.csv
+data/INvideos.csv
 
 # atomic-write temp files (src/io_utils.py::atomic_write)
 .*.tmp.*

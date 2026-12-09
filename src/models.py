@@ -8,7 +8,25 @@ loaded by src/predict.py and the API without importing the training script.
 """
 
 import numpy as np
+from scipy.optimize import brentq
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
+
+
+def logit(p):
+    p = np.clip(np.asarray(p, dtype=float), 1e-6, 1 - 1e-6)
+    return np.log(p / (1 - p))
+
+
+def apply_logit_shift(p, delta: float):
+    """Add `delta` to the log-odds of every probability."""
+    return 1.0 / (1.0 + np.exp(-(logit(p) + delta)))
+
+
+def prior_shift_delta(p, target: float) -> float:
+    """The constant log-odds shift that makes the mean probability equal `target`."""
+    z = logit(p)
+    gap = lambda d: float(np.mean(1.0 / (1.0 + np.exp(-(z + d))))) - target
+    return float(brentq(gap, -20.0, 20.0))
 
 
 class MeanEnsemble(ClassifierMixin, BaseEstimator):

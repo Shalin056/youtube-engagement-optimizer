@@ -58,9 +58,10 @@ from src.config import (
     SHAP_PATH, PRE_PUBLISH_FEATURES, XGBOOST_PARAMS, RF_PARAMS, LR_PARAMS, SELECTION_METRIC,
     ENSEMBLE_NAME, RANDOM_SEED, TEST_SIZE, VIRAL_QUANTILE, CV_SPLITS, CV_SKIP_FOLDS,
     DEFAULT_DECISION_THRESHOLD, N_BOOTSTRAP, CHANNEL_REL_WINDOW_DAYS, CHANNEL_COUNT_WINDOW_DAYS,
+    APPLY_PRIOR_SHIFT, USE_TEXT_FEATURES,
 )
 from src.io_utils import atomic_write
-from src.models import MeanEnsemble
+from src.models import MeanEnsemble, apply_logit_shift, prior_shift_delta
 from src.features import (
     engineer_features, build_nlp_features, add_channel_history_features,
     add_cohort_target, trending_cohort, time_split, get_feature_matrix, platform_view_level,
@@ -151,7 +152,7 @@ def time_series_cv(model, X: pd.DataFrame, y: pd.Series, n_splits=CV_SPLITS, ski
     (warm-up) are reported but excluded from the summary means and from the
     out-of-fold predictions used for selection and threshold tuning.
     """
-    fold_auc, fold_ap, oof_y, oof_p = [], [], [], []
+    fold_auc, fold_ap, oof_y, oof_p, oof_pos, oof_fold = [], [], [], [], [], []
     for k, (tr_idx, va_idx) in enumerate(TimeSeriesSplit(n_splits=n_splits).split(X)):
         m = clone(model).fit(X.iloc[tr_idx], y.iloc[tr_idx])
         p = m.predict_proba(X.iloc[va_idx])[:, 1]
@@ -161,6 +162,8 @@ def time_series_cv(model, X: pd.DataFrame, y: pd.Series, n_splits=CV_SPLITS, ski
         if k >= skip:
             oof_y.append(yv)
             oof_p.append(p)
+            oof_pos.append(va_idx)
+            oof_fold.append(np.full(len(va_idx), k + 1))
     used_auc, used_ap = np.array(fold_auc[skip:]), np.array(fold_ap[skip:])
     return {
         "fold_auc": [round(float(a), 4) for a in fold_auc],
@@ -168,7 +171,28 @@ def time_series_cv(model, X: pd.DataFrame, y: pd.Series, n_splits=CV_SPLITS, ski
         "auc": float(used_auc.mean()), "auc_std": float(used_auc.std()),
         "ap":  float(used_ap.mean()),  "ap_std":  float(used_ap.std()),
         "oof_y": np.concatenate(oof_y), "oof_p": np.concatenate(oof_p),
+        "oof_pos": np.concatenate(oof_pos), "oof_fold": np.concatenate(oof_fold),
     }
+
+
+TARGET_RATE = 1 - VIRAL_QUANTILE
+
+
+def monthly_prior_shift(proba, groups, target: float = TARGET_RATE):
+    """
+    Protocol v7 calibration: within each group (a month's batch of videos),
+    shift every log-odds by one constant so the group's mean probability is
+    `target` (0.25 = the label's rate by construction). Uses no labels.
+    Returns (shifted probabilities, {group: delta}).
+    """
+    p, g = np.asarray(proba, dtype=float), np.asarray(groups)
+    out, deltas = np.empty_like(p), {}
+    for key in pd.unique(g):
+        m = g == key
+        d = prior_shift_delta(p[m], target)
+        deltas[str(key)] = round(d, 4)
+        out[m] = apply_logit_shift(p[m], d)
+    return out, deltas
 
 
 def tune_threshold(y_true, proba) -> float:
@@ -263,7 +287,7 @@ def walk_forward(df: pd.DataFrame, model, features=PRE_PUBLISH_FEATURES, months=
     df = df.copy()
     df["_month"] = trending_cohort(df)
     months = months or sorted(m for m, n in df["_month"].value_counts().items() if n >= min_videos)
-    rows, pooled_y, pooled_p = [], [], []
+    rows, pooled_y, pooled_p, pooled_ps = [], [], [], []
     for m in months:
         tr, te = df[df["_month"] < m], df[df["_month"] == m]
         if len(te) < min_videos or tr.empty:
@@ -277,6 +301,7 @@ def walk_forward(df: pd.DataFrame, model, features=PRE_PUBLISH_FEATURES, months=
         p = fitted.predict_proba(get_feature_matrix(te, features))[:, 1]
         y = te["viral"].to_numpy()
         new = te["channel_trending_count"].to_numpy() == 0
+        ps = apply_logit_shift(p, prior_shift_delta(p, TARGET_RATE))   # the month as one batch
         base = te["category"].map(tr.groupby("category")["viral"].mean()).fillna(tr["viral"].mean())
         rows.append({
             "month": m, "train_videos": int(len(tr)), "test_videos": int(len(te)),
@@ -287,14 +312,24 @@ def walk_forward(df: pd.DataFrame, model, features=PRE_PUBLISH_FEATURES, months=
             "new_channels": int(new.sum()),
             "new_mean_predicted": round(float(p[new].mean()), 4) if new.any() else None,
             "new_actual_rate": round(float(y[new].mean()), 4) if new.any() else None,
+            "brier": round(float(brier_score_loss(y, p)), 4),
+            "brier_shifted": round(float(brier_score_loss(y, ps)), 4),
+            "new_mean_predicted_shifted": round(float(ps[new].mean()), 4) if new.any() else None,
+            "est_mean_predicted": round(float(p[~new].mean()), 4),
+            "est_mean_predicted_shifted": round(float(ps[~new].mean()), 4),
+            "est_actual_rate": round(float(y[~new].mean()), 4),
         })
         pooled_y.append(y)
         pooled_p.append(p)
+        pooled_ps.append(ps)
     out = {"months": rows}
     if rows:
         y, p = np.concatenate(pooled_y), np.concatenate(pooled_p)
+        ps = np.concatenate(pooled_ps)
         out["pooled"] = {"videos": int(len(y)), "auc": round(float(roc_auc_score(y, p)), 4),
-                         "ap": round(float(average_precision_score(y, p)), 4)}
+                         "ap": round(float(average_precision_score(y, p)), 4),
+                         "brier": round(float(brier_score_loss(y, p)), 4),
+                         "brier_shifted": round(float(brier_score_loss(y, ps)), 4)}
     return out
 
 
@@ -404,9 +439,24 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
         f"mean predicted {calib['mean_predicted']} vs actual {calib['actual_rate']} | new channels "
         f"{calib.get('new_channels', {}).get('mean_predicted')} vs {calib.get('new_channels', {}).get('actual_rate')}")
 
-    tuned = tune_threshold(dep["cv"]["oof_y"], dep["cv"]["oof_p"])
-    at_default = metrics_at(y_test.to_numpy(), dep["proba"], DEFAULT_DECISION_THRESHOLD, df_test["views"])
-    at_tuned   = metrics_at(y_test.to_numpy(), dep["proba"], tuned, df_test["views"])
+    # Protocol v7 calibration: shift each test month (and each OOF fold-month) to a 25% mean
+    groups = {"new_channels": new_channel, "established_channels": ~new_channel}
+    p_shift, test_deltas = monthly_prior_shift(dep["proba"], df_test["trending_cohort"].to_numpy())
+    calib_shift = calibration_summary(y_test, p_shift, groups)
+    cv = dep["cv"]
+    oof_groups = [f"{f}|{c}" for f, c in
+                  zip(cv["oof_fold"], df_train["trending_cohort"].to_numpy()[cv["oof_pos"]])]
+    oof_shift, _ = monthly_prior_shift(cv["oof_p"], oof_groups)
+    thr_raw, thr_shift = tune_threshold(cv["oof_y"], cv["oof_p"]), tune_threshold(cv["oof_y"], oof_shift)
+    log(f"Monthly prior shift: Brier {calib['brier']} -> {calib_shift['brier']} | mean predicted "
+        f"{calib_shift['mean_predicted']} | new channels {calib_shift['new_channels']['mean_predicted']} vs "
+        f"{calib_shift['new_channels']['actual_rate']} | established "
+        f"{calib_shift['established_channels']['mean_predicted']} vs {calib_shift['established_channels']['actual_rate']}"
+        f" | {'APPLIED' if APPLY_PRIOR_SHIFT else 'reported only'}")
+    proba_used = p_shift if APPLY_PRIOR_SHIFT else dep["proba"]
+    tuned = thr_shift if APPLY_PRIOR_SHIFT else thr_raw
+    at_default = metrics_at(y_test.to_numpy(), proba_used, DEFAULT_DECISION_THRESHOLD, df_test["views"])
+    at_tuned   = metrics_at(y_test.to_numpy(), proba_used, tuned, df_test["views"])
     log(f"  threshold {DEFAULT_DECISION_THRESHOLD:.2f}: precision {at_default['precision']:.3f}, "
         f"recall {at_default['recall']:.3f}, F1 {at_default['f1']:.3f}")
     log(f"  threshold {tuned:.3f} (tuned on out-of-fold train predictions): "
@@ -421,8 +471,10 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
             for r in wf["months"]:
                 log(f"  {r['month']}: train {r['train_videos']:,} -> test {r['test_videos']:,} | "
                     f"AUC {r['auc']:.3f} (baseline {r['baseline_auc']:.3f})  AP {r['ap']:.3f} | "
-                    f"new channels {r['new_mean_predicted']} pred vs {r['new_actual_rate']} actual")
-            log(f"  pooled: AUC {wf['pooled']['auc']:.3f}  AP {wf['pooled']['ap']:.3f}")
+                    f"new channels {r['new_mean_predicted']} pred vs {r['new_actual_rate']} actual | "
+                    f"Brier {r['brier']} -> {r['brier_shifted']} shifted")
+            log(f"  pooled: AUC {wf['pooled']['auc']:.3f}  AP {wf['pooled']['ap']:.3f}  "
+                f"Brier {wf['pooled']['brier']} -> {wf['pooled']['brier_shifted']} shifted")
 
     # SHAP (probability scale, model-agnostic) on a fixed test sample
     shap_vals, X_samp = explain(dep["model"], X_train, X_test, n_sample=shap_sample)
@@ -433,7 +485,7 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
     total = float(shap_df["shap_importance"].sum()) or 1.0
 
     summary = {
-        "protocol": "v6 (pre-registered; handbook section 9b)",
+        "protocol": "v7 (pre-registered; handbook sections 9b and 9c)",
         "dataset": {
             "source":       source,
             "stats_day":    KAGGLE_STATS if source == "kaggle" else "n/a",
@@ -475,6 +527,17 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
         "bootstrap": {"n_resamples": N_BOOTSTRAP, "method": "paired bootstrap over test videos",
                       "results": boot},
         "calibration": calib,
+        "calibration_shifted": calib_shift,
+        "prior_shift": {
+            "method": "per test month: one log-odds shift so the month's mean probability is 0.25 "
+                      "(labels never used); OOF shifted per fold-month before threshold tuning",
+            "applied": bool(APPLY_PRIOR_SHIFT),
+            "test_month_deltas": test_deltas,
+            # the API scores one video at a time: it uses the most recent month's shift
+            "api_logit_shift": test_deltas[str(max(test_cut.index))] if APPLY_PRIOR_SHIFT else 0.0,
+            "threshold_raw": thr_raw, "threshold_shifted": thr_shift,
+        },
+        "text_features_used": bool(USE_TEXT_FEATURES),
         "walk_forward": wf,
         "deployed_model": selected,
         "decision_threshold": tuned,
@@ -503,6 +566,9 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
         "features": FEATURES, "train_cutoffs": train_cut, "test_cutoffs": test_cut,
         "X_train": X_train, "y_train": y_train, "X_test": X_test, "y_test": y_test,
         "results": results, "baseline_proba": base_p, "selected": selected,
+        # what the deployed system outputs on the test set (shifted if APPLY_PRIOR_SHIFT);
+        # the decision threshold and test_metrics refer to these
+        "proba_deployed": proba_used,
         "shap_df": shap_df, "shap_values": shap_vals, "X_shap_sample": X_samp,
         "summary": summary,
     }

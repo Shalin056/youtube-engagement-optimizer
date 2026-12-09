@@ -131,6 +131,8 @@ def model_info():
         "category_baseline": s.get("category_baseline"),
         "selection":        s.get("selection", {}),
         "calibration":      s.get("calibration", {}),
+        "calibration_shifted": s.get("calibration_shifted", {}),
+        "prior_shift":      s.get("prior_shift", {}),
         "decision_threshold": predictor.threshold,
         "decision_threshold_method": s.get("decision_threshold_method"),
         "training_dataset": s.get("dataset", {}),
