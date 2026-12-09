@@ -48,6 +48,10 @@ RAW_COLUMNS = [
     "comments_disabled", "ratings_disabled", "video_error_or_removed",
 ]
 
+# Text columns kept from the Kaggle files (the synthetic data has none; the
+# text features then take their "empty" values).
+TEXT_COLUMNS = ["title", "description", "tags_text"]
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Real-world grounded parameters
 # Source: Analysis of actual Kaggle YouTube Trending dataset (40k records)
@@ -334,6 +338,9 @@ def load_kaggle_dataset(csv_path, category_json_path=None, stats: str = "first")
       last trending day) and `days_on_list` (number of trending days).
     - `tag_count` is derived from the pipe-separated `tags` column
       ("[none]" means zero tags).
+    - Text (protocol v7): `title`, `description` (empty if missing) and
+      `tags_text` (the raw pipe-separated tags; empty for "[none]") from the
+      same day as the stats.
     - `category` is mapped from `category_id` using <region>_category_id.json
       when given; otherwise it is "Category <id>".
     """
@@ -360,6 +367,9 @@ def load_kaggle_dataset(csv_path, category_json_path=None, stats: str = "first")
 
     tags = df["tags"].fillna("[none]").astype(str).str.strip()
     df["tag_count"] = np.where(tags.isin(["[none]", ""]), 0, tags.str.count(r"\|") + 1).astype(int)
+    df["tags_text"] = tags.where(~tags.isin(["[none]", ""]), "")
+    for col in ["title", "description"]:
+        df[col] = df[col].fillna("").astype(str) if col in df.columns else ""
 
     if category_json_path is not None and Path(category_json_path).exists():
         with open(category_json_path, encoding="utf-8") as f:
@@ -378,7 +388,7 @@ def load_kaggle_dataset(csv_path, category_json_path=None, stats: str = "first")
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(np.int64)
 
     df = df.dropna(subset=["publish_time"])
-    return df[RAW_COLUMNS + ["stats_date", "views_final", "days_on_list"]].reset_index(drop=True)
+    return df[RAW_COLUMNS + ["stats_date", "views_final", "days_on_list"] + TEXT_COLUMNS].reset_index(drop=True)
 
 
 KAGGLE_DOWNLOAD_URL = "https://www.kaggle.com/api/v1/datasets/download/datasnaek/youtube-new"

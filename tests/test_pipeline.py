@@ -138,8 +138,11 @@ class TestKaggleLoader:
         cols = ["video_id", "trending_date", "channel_title", "category_id", "publish_time", "tags",
                 "views", "likes", "dislikes", "comment_count",
                 "comments_disabled", "ratings_disabled", "video_error_or_removed"]
+        frame = pd.DataFrame(rows, columns=cols)
+        frame["title"] = ["Song (Official Video)", "Song (Official Video) edited", "Song", "WHY? vs", None]
+        frame["description"] = ["http://a http://b", "", "", None, "x"]
         csv = tmp_path / "USvideos.csv"
-        pd.DataFrame(rows, columns=cols).to_csv(csv, index=False)
+        frame.to_csv(csv, index=False)
         js = tmp_path / "US_category_id.json"
         js.write_text(json.dumps({"items": [
             {"id": "10", "snippet": {"title": "Music"}},
@@ -166,6 +169,15 @@ class TestKaggleLoader:
         assert df.loc["A", "trending_date"] == "18.14.01"
         with pytest.raises(ValueError):
             load_kaggle_dataset(*kaggle_files, stats="middle")
+
+    def test_text_columns_from_the_same_day_as_the_stats(self, kaggle_files):
+        from data_loader import load_kaggle_dataset, TEXT_COLUMNS
+        df = load_kaggle_dataset(*kaggle_files).set_index("video_id")
+        assert set(TEXT_COLUMNS) <= set(df.columns)
+        assert df.loc["A", "title"] == "Song (Official Video)"         # first day, not the edited title
+        assert df.loc["A", "tags_text"] == "a|b|c"
+        assert df.loc["B", "tags_text"] == "" and df.loc["B", "description"] == ""   # "[none]" / missing
+        assert df.loc["C", "title"] == ""
 
     def test_region_file_names(self):
         from data_loader import kaggle_region_files
@@ -258,6 +270,32 @@ class TestFeatureEngineering:
         from src.features import build_trend_features
         df = pd.DataFrame({"publish_time": ["2018-01-01T23:30:00Z"], "trending_date": ["18.02.01"]})
         assert build_trend_features(df)["days_to_trend"].iloc[0] == 1
+
+    def test_text_features_hand_cases(self):
+        from src.features import add_text_features
+        from src.config import TEXT_FEATURES
+        df = pd.DataFrame({
+            "title": ["Beck - Fix Me (Official Video) ft. X", "WHY?? vs 2!", "Versus softly", None],
+            "description": ["see http://a http://b", "", None, "x"],
+            "tags_text": ['"ab"|"cdef"', "", "", '"x"'],
+        })
+        out = add_text_features(df)
+        assert list(out["title_length"]) == [36, 11, 13, 0]
+        assert list(out["title_promo"]) == [1, 0, 0, 0]
+        assert list(out["title_has_feat"]) == [1, 0, 0, 0]
+        assert list(out["title_has_vs"]) == [0, 1, 0, 0]          # "Versus" is not "vs"
+        assert list(out["title_has_question"]) == [0, 1, 0, 0]
+        assert list(out["title_has_number"]) == [0, 1, 0, 0]
+        assert list(out["title_has_brackets"]) == [1, 0, 0, 0]
+        assert out["title_caps_ratio"].iloc[1] == pytest.approx(3 / 5)
+        assert list(out["desc_link_count"]) == [2, 0, 0, 0]
+        assert list(out["tags_mean_len"]) == [3.0, 0.0, 0.0, 1.0]
+        assert not out[TEXT_FEATURES].isna().any().any()
+
+    def test_text_features_default_to_zero_without_text(self, featured_df):
+        from src.config import TEXT_FEATURES
+        df, _ = featured_df                                       # synthetic data has no text
+        assert (df[TEXT_FEATURES] == 0).all().all()
 
 
 class TestChannelHistory:
@@ -520,7 +558,8 @@ class TestTraining:
     def test_summary_schema(self, small_run):
         s = small_run["summary"]
         for key in ["protocol", "dataset", "split", "selection", "models", "category_baseline",
-                    "bootstrap", "calibration", "walk_forward", "deployed_model", "decision_threshold",
+                    "bootstrap", "calibration", "calibration_shifted", "prior_shift", "text_features_used",
+                    "walk_forward", "deployed_model", "decision_threshold",
                     "test_metrics", "channel_fallback", "feature_importance", "top_features"]:
             assert key in s, key
         dep = s["deployed_model"]
@@ -558,6 +597,38 @@ class TestTraining:
         assert out["brier"] == out["brier_constant_base_rate"] == pytest.approx(0.1875)
         assert out["mean_predicted"] == 0.25 and out["actual_rate"] == 0.25
         assert out["first_two"] == {"n": 2, "mean_predicted": 0.25, "actual_rate": 0.0}
+
+    def test_monthly_prior_shift_sets_each_month_to_the_base_rate(self):
+        from src.train import monthly_prior_shift
+        rng = np.random.default_rng(0)
+        p = np.concatenate([rng.uniform(0.2, 0.6, 300), rng.uniform(0.01, 0.3, 200)])
+        g = np.array(["2018-04"] * 300 + ["2018-05"] * 200)
+        out, deltas = monthly_prior_shift(p, g)
+        for month in ("2018-04", "2018-05"):
+            assert out[g == month].mean() == pytest.approx(0.25, abs=1e-6)
+        assert deltas["2018-04"] < 0 < deltas["2018-05"]          # too high -> down, too low -> up
+        for month in ("2018-04", "2018-05"):                      # ranking within a month unchanged
+            m = g == month
+            assert (np.argsort(out[m]) == np.argsort(p[m])).all()
+
+    def test_prior_shift_applied_consistently(self, small_run):
+        from src.config import APPLY_PRIOR_SHIFT
+        s = small_run["summary"]
+        ps, cs = s["prior_shift"], s["calibration_shifted"]
+        assert ps["applied"] == APPLY_PRIOR_SHIFT
+        assert cs["mean_predicted"] == pytest.approx(0.25, abs=0.002)
+        expected = ps["threshold_shifted"] if APPLY_PRIOR_SHIFT else ps["threshold_raw"]
+        assert s["decision_threshold"] == expected
+        if APPLY_PRIOR_SHIFT:
+            last = max(s["split"]["test_cohort_cutoffs"])
+            assert ps["api_logit_shift"] == ps["test_month_deltas"][last]
+
+    def test_threshold_metrics_use_the_deployed_probabilities(self, small_run):
+        from src.train import metrics_at
+        s = small_run["summary"]
+        m = metrics_at(small_run["y_test"].to_numpy(), small_run["proba_deployed"],
+                       s["decision_threshold"], small_run["df_test"]["views"])
+        assert m == s["test_metrics"]["tuned"]
 
     def test_replication_needs_the_region_file(self, tmp_path):
         from src.replicate import replicate
@@ -609,6 +680,13 @@ class TestPredictor:
         assert X["channel_trending_60d"].iloc[0] == 1 and X["is_power_creator"].iloc[0] == 0
         with pytest.raises(ValueError):                              # cannot exceed the total
             predictor._encode_input({**SAMPLE, "channel_trending_60d": 99})
+
+    def test_predictor_applies_the_saved_shift(self, predictor):
+        from src.models import apply_logit_shift
+        X = predictor._encode_input(SAMPLE)
+        raw = predictor.model.predict_proba(X)[0, 1]
+        expected = apply_logit_shift(raw, predictor.logit_shift) if predictor.logit_shift else raw
+        assert predictor.predict_single(SAMPLE)["viral_probability"] == pytest.approx(expected, abs=1e-4)
 
     def test_feature_importance_from_saved_shap(self, predictor, small_run):
         assert predictor.get_feature_importance() == small_run["summary"]["feature_importance"]
@@ -742,6 +820,14 @@ class TestConfig:
         assert SELECTION_METRIC == "ap" and KAGGLE_STATS == "first"   # protocol v6 (pre-registered)
         assert MODEL_PATH.suffix == ".pkl"
 
+    def test_v7_decisions(self):
+        """Pre-registered outcomes (handbook 9c): text features not adopted, prior shift applied."""
+        from src.config import (USE_TEXT_FEATURES, APPLY_PRIOR_SHIFT, PRE_PUBLISH_FEATURES,
+                                TEXT_FEATURES, BASE_FEATURES)
+        assert USE_TEXT_FEATURES is False and APPLY_PRIOR_SHIFT is True
+        assert PRE_PUBLISH_FEATURES == BASE_FEATURES
+        assert len(TEXT_FEATURES) == 13 and not set(TEXT_FEATURES) & set(BASE_FEATURES)
+
     def test_raw_channel_views_not_a_model_feature(self):
         """Raw channel_avg_views drifts with trending-stay length; the model uses channel_rel_views."""
         from src.config import PRE_PUBLISH_FEATURES
@@ -801,6 +887,13 @@ class TestRealData:
         c = real_run["summary"]["calibration"]
         assert c["brier"] < c["brier_constant_base_rate"]
         assert abs(c["mean_predicted"] - c["actual_rate"]) < 0.08
+
+    def test_prior_shift_improves_brier(self, real_run):
+        s = real_run["summary"]
+        assert s["calibration_shifted"]["brier"] < s["calibration"]["brier"]          # v7: 0.1685 -> 0.1626
+        assert abs(s["calibration_shifted"]["mean_predicted"] - s["calibration_shifted"]["actual_rate"]) < 0.01
+        wf = s["walk_forward"]["pooled"]
+        assert wf["brier_shifted"] < wf["brier"]
 
     def test_committed_artifacts_match_a_fresh_run(self, real_run):
         """Fails if models/ or data/pipeline_summary.json are stale: re-run src/train.py."""
