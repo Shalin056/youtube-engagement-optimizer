@@ -181,7 +181,7 @@ youtube_engagement/
 │   └── io_utils.py    ← Atomic, retrying file writes (models, summary, charts)
 │
 ├── api/server.py      ← FastAPI REST API
-├── tests/test_pipeline.py  ← 86 tests (all passing): hermetic synthetic suite + real-data regression checks
+├── tests/test_pipeline.py  ← 93 tests (all passing): hermetic synthetic suite + real-data regression checks
 ├── .github/workflows/tests.yml  ← CI: runs the tests on every push / pull request
 │
 ├── sql/
@@ -219,7 +219,7 @@ pip install -r requirements.txt
 python data_loader.py --kaggle     # download the real Kaggle US files into data/ (already included)
 python src/train.py                # train, evaluate, save model + summary
 python data_loader.py --kaggle CA GB DE FR IN && python src/replicate.py CA GB DE FR IN   # optional: replication (~201 MB download)
-pytest tests/ -v                   # 86 tests
+pytest tests/ -v                   # 93 tests
 
 uvicorn api.server:app --reload --port 8000   # API docs at http://localhost:8000/docs
 
@@ -231,20 +231,30 @@ jupyter notebook notebooks/            # notebooks 01 → 05
 
 ### API example
 
+Send the publish time and the channel's earlier trending videos, each with its **first** trending
+day's numbers:
+
 ```bash
 curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" \
-  -d '{"category": "Music", "tag_count": 20, "publish_hour": 15, "publish_weekday": 2,
-       "channel_trending_count": 8, "channel_avg_views": 10000000, "channel_avg_engagement": 0.05}'
+  -d '{"category": "Gaming", "tag_count": 6, "publish_time": "2018-05-06T19:30:01Z",
+       "channel_videos": [
+         {"trending_date": "2018-01-12", "views": 3492111, "likes": 188444, "comment_count": 13708},
+         {"trending_date": "2018-03-11", "views": 2656683, "likes": 178607, "comment_count": 12469}]}'
 ```
 
-`is_weekend`, `is_peak_hour` and `is_power_creator` are derived by the server from the hour,
-weekday and `channel_trending_60d` (trending videos in the last 60 days; defaults to
-`channel_trending_count`). `channel_avg_views` should be the typical (median) **first-day** views of
-the channel's earlier trending videos; the server compares it with the platform's recent level saved
-at training time (≈ 0.98 M first-day views in June 2018). The example above (a channel whose
-videos typically open at 10 M views) returns probability 0.73, "Very High"; at 1 M (about platform
-level) it is 0.17. Probabilities include the calibration shift of the most recent month in the data. A new channel (`channel_trending_count = 0`)
-is treated as platform level, exactly as in training. `GET /model/info` returns the metrics,
+This returns probability 0.75, "Very High". The server computes the channel features by the same rules
+as training (each past video against the platform's level **at that time**; videos not yet known at
+`publish_time` are ignored). `TestTrainingServingParity` checks that every test video gets identical
+features and the same score through both paths. An empty `channel_videos` list means a new channel.
+
+**Without dates (approximate):** send `channel_trending_count`, `channel_trending_60d` (defaults to the
+count), `channel_avg_views` (typical, i.e. median, first-day views) and `channel_avg_engagement`. One
+number has no dates, so it is compared with the average level that recent channel histories were measured
+against (≈ 0.30 M first-day views). On the US test videos this keeps the average probability right (0.233
+vs 0.249) but changes the yes/no answer for 12% of them, so prefer `channel_videos`.
+
+`is_weekend`, `is_peak_hour` and `is_power_creator` are always derived by the server. Probabilities include the calibration shift of the most recent month in the data. A new channel (`channel_trending_count = 0`)
+is treated as platform level, as in training. `GET /model/info` returns the metrics,
 selection rule, threshold, valid categories (16) and SHAP feature importance.
 
 ---
