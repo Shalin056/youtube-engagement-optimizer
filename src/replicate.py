@@ -36,6 +36,7 @@ def replicate(region: str, data_dir: Path = DATA_DIR, verbose: bool = True) -> d
     raw = load_kaggle_dataset(csv, js if js.exists() else None)
     run = run_pipeline(verbose=verbose, raw=raw, source=f"kaggle-{region.upper()}")
     s = run["summary"]
+    s.pop("platform_history", None)      # only the deployed US model is served
     dep = s["deployed_model"]
     gain = s["bootstrap"]["results"][dep][f"diff_vs_{BASELINE_NAME}"]
     cal = s["calibration"]

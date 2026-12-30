@@ -169,11 +169,11 @@ def _stats_observed_time(df: pd.DataFrame) -> pd.Series:
 def _asof_totals(queries: pd.DataFrame, events: pd.DataFrame, by=None) -> pd.DataFrame:
     """
     For each query time, totals of every summable event column (_n, _v, _e,
-    and _r if present) over events observed STRICTLY before it (optionally
+    _r and _l if present) over events observed STRICTLY before it (optionally
     within the same `by` group), aligned to `queries` row order.
     """
     keys = [by] if by else []
-    cols = [c for c in ["_n", "_v", "_e", "_r"] if c in events.columns]
+    cols = [c for c in ["_n", "_v", "_e", "_r", "_l"] if c in events.columns]
     ev = (events.groupby(keys + ["_obs"])[cols].sum()
                 .reset_index().sort_values("_obs"))
     if by:
@@ -187,6 +187,25 @@ def _asof_totals(queries: pd.DataFrame, events: pd.DataFrame, by=None) -> pd.Dat
     return out.loc[queries.index, cols].fillna(0)
 
 
+def _level_before(at, obs, values: np.ndarray, window_days: int) -> np.ndarray:
+    """
+    For every time in `at`, the mean of `values` over events observed in the
+    `window_days` before it (strictly earlier). Empty window -> the mean of every
+    earlier event; no earlier event at all -> NaN.
+    """
+    t_all = obs.to_numpy(dtype="datetime64[ns]")
+    at = at.to_numpy(dtype="datetime64[ns]")
+    order = np.argsort(t_all, kind="stable")
+    t, v = t_all[order], np.asarray(values, dtype=float)[order]
+    cs = np.concatenate([[0.0], np.cumsum(v)])
+    hi = np.searchsorted(t, at, side="left")                        # strictly earlier
+    lo = np.searchsorted(t, at - np.timedelta64(window_days, "D"), side="left")
+    n_win = hi - lo
+    win = (cs[hi] - cs[lo]) / np.maximum(n_win, 1)
+    expanding = cs[hi] / np.maximum(hi, 1)
+    return np.where(n_win > 0, win, np.where(hi > 0, expanding, np.nan))
+
+
 def _trailing_level(obs: pd.Series, values: np.ndarray, window_days: int) -> np.ndarray:
     """
     For every event, the mean of `values` over ALL events observed in the
@@ -194,19 +213,8 @@ def _trailing_level(obs: pd.Series, values: np.ndarray, window_days: int) -> np.
     window is empty, the mean of every earlier event; if there is none at all,
     the event's own value (so its relative value is 0). Fully causal.
     """
-    t_all = obs.to_numpy(dtype="datetime64[ns]")
-    order = np.argsort(t_all, kind="stable")
-    t, v = t_all[order], np.asarray(values, dtype=float)[order]
-    cs = np.concatenate([[0.0], np.cumsum(v)])
-    hi = np.searchsorted(t, t, side="left")                         # strictly earlier
-    lo = np.searchsorted(t, t - np.timedelta64(window_days, "D"), side="left")
-    n_win = hi - lo
-    win = (cs[hi] - cs[lo]) / np.maximum(n_win, 1)
-    expanding = cs[hi] / np.maximum(hi, 1)
-    level = np.where(n_win > 0, win, np.where(hi > 0, expanding, v))
-    out = np.empty_like(level)
-    out[order] = level
-    return out
+    level = _level_before(obs, obs, values, window_days)
+    return np.where(np.isnan(level), np.asarray(values, dtype=float), level)
 
 
 def platform_view_level(df: pd.DataFrame, at=None, window_days: int = CHANNEL_REL_WINDOW_DAYS) -> float:
@@ -241,6 +249,9 @@ def add_channel_history_features(df: pd.DataFrame) -> pd.DataFrame:
                                  EDA; not a model input, because raw views drift
                                  with how long videos stayed on the list)
         channel_avg_engagement   mean engagement rate of those videos
+        channel_ref_level        mean platform level those videos were compared with
+                                 (NaN = no history; not a model input, only used to
+                                 save the API's reference for undated histories)
         is_power_creator         channel_trending_60d >= POWER_CREATOR_MIN_VIDEOS
 
     "Earlier" means the other video's stats had already been observed
@@ -259,20 +270,21 @@ def add_channel_history_features(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["publish_time"] = pd.to_datetime(df["publish_time"], utc=True, errors="coerce")
     for col in ["channel_trending_count", "channel_trending_60d", "channel_avg_views",
-                "channel_rel_views", "channel_avg_engagement", "is_power_creator"]:
+                "channel_rel_views", "channel_avg_engagement", "channel_ref_level", "is_power_creator"]:
         if col in df.columns:
             df = df.drop(columns=col)
 
     obs = _stats_observed_time(df)
     log_v = np.log1p(df["views"].astype(float).to_numpy())
-    rel_v = log_v - _trailing_level(obs, log_v, CHANNEL_REL_WINDOW_DAYS)
+    level = _trailing_level(obs, log_v, CHANNEL_REL_WINDOW_DAYS)
+    rel_v = log_v - level
 
     events = pd.DataFrame({
         "channel_title": df["channel_title"].values,
         "_obs": obs.values,
         "_n": 1, "_v": df["views"].astype(float).values,
         "_e": df["engagement_rate"].astype(float).values,
-        "_r": rel_v,
+        "_r": rel_v, "_l": level,
     })
     queries = pd.DataFrame({"channel_title": df["channel_title"].values,
                             "_pub": df["publish_time"].values})
@@ -290,12 +302,73 @@ def add_channel_history_features(df: pd.DataFrame) -> pd.DataFrame:
     df["channel_trending_count"] = chan["_n"].astype(int).to_numpy()
     df["channel_trending_60d"] = (chan["_n"] - chan_before_window["_n"]).astype(int).to_numpy()
     df["channel_rel_views"] = np.where(has_hist, chan["_r"] / n_safe, 0.0)
+    df["channel_ref_level"] = np.where(has_hist, chan["_l"] / n_safe, np.nan)
     df["channel_avg_views"] = np.where(has_hist, chan["_v"] / n_safe, plat["_v"] / plat_n)
     df["channel_avg_engagement"] = np.where(has_hist, chan["_e"] / n_safe, plat["_e"] / plat_n)
     df["channel_avg_views"] = df["channel_avg_views"].fillna(0.0)
     df["channel_avg_engagement"] = df["channel_avg_engagement"].fillna(0.0)
     df["is_power_creator"] = (df["channel_trending_60d"] >= POWER_CREATOR_MIN_VIDEOS).astype(int)
     return df
+
+
+# ── Channel features at serving time (same rules as training) ─────────────
+
+def platform_history(df: pd.DataFrame) -> dict:
+    """
+    What the API needs to repeat add_channel_history_features for a new video:
+    for every day D of the data (plus the day after the last one), computed from
+    videos whose stats were observed STRICTLY before D 00:00 UTC,
+
+        log_views_level   mean log1p(views) of the CHANNEL_REL_WINDOW_DAYS before D
+        avg_engagement    mean engagement rate of all of them
+
+    (None where nothing was observed yet). Saved by training as JSON lists.
+    """
+    obs = _stats_observed_time(df)
+    days = pd.Series(pd.date_range(obs.min().ceil("D"), obs.max().ceil("D") + pd.Timedelta(days=1), freq="D"))
+    level = _level_before(days, obs, np.log1p(df["views"].astype(float).to_numpy()), CHANNEL_REL_WINDOW_DAYS)
+    # a window of 0 days is always empty, so this is the mean of every earlier video
+    engagement = _level_before(days, obs, df["engagement_rate"].astype(float).to_numpy(), 0)
+    as_list = lambda a: [None if np.isnan(x) else float(x) for x in a]
+    return {"first_day": days.iloc[0].strftime("%Y-%m-%d"),
+            "log_views_level": as_list(level), "avg_engagement": as_list(engagement)}
+
+
+def _platform_value(history: dict, key: str, day: pd.Timestamp):
+    """history[key] for one day; the last saved value after the data ends, None before it starts."""
+    i = (day - pd.Timestamp(history["first_day"], tz="UTC")).days
+    return None if i < 0 else history[key][min(i, len(history[key]) - 1)]
+
+
+def channel_features_at_publish(videos: list, publish_time, history: dict) -> dict:
+    """
+    Serving twin of add_channel_history_features: the channel features of ONE
+    new video from its channel's earlier trending videos (dicts with
+    trending_date, views, likes, comment_count - all from their first trending
+    day) and the saved platform_history(). Same rules: a video counts only if
+    its stats day ended strictly before `publish_time`, and its views are
+    compared with the platform's level at that time.
+    """
+    pub = pd.Timestamp(publish_time)
+    pub = pub.tz_localize("UTC") if pub.tzinfo is None else pub.tz_convert("UTC")
+    window_start = pub - pd.Timedelta(days=CHANNEL_COUNT_WINDOW_DAYS)
+    rel, engagement, recent = [], [], 0
+    for v in videos:
+        obs = pd.Timestamp(v["trending_date"]).tz_localize("UTC") + pd.Timedelta(days=1)
+        if obs >= pub:
+            continue                                   # not known yet when the new video goes live
+        level = _platform_value(history, "log_views_level", obs)
+        rel.append(0.0 if level is None else float(np.log1p(float(v["views"]))) - level)
+        engagement.append((v["likes"] + v["comment_count"]) / (v["views"] + 1))
+        recent += int(obs >= window_start)
+    avg_engagement = (float(np.mean(engagement)) if engagement
+                      else _platform_value(history, "avg_engagement", pub.ceil("D")) or 0.0)
+    return {
+        "channel_trending_count": len(rel),
+        "channel_trending_60d":   recent,
+        "channel_rel_views":      float(np.mean(rel)) if rel else 0.0,
+        "channel_avg_engagement": avg_engagement,
+    }
 
 
 def add_channel_period_stats(df: pd.DataFrame) -> pd.DataFrame:

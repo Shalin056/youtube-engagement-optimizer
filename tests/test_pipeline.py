@@ -560,7 +560,7 @@ class TestTraining:
         for key in ["protocol", "dataset", "split", "selection", "models", "category_baseline",
                     "bootstrap", "calibration", "calibration_shifted", "prior_shift", "text_features_used",
                     "walk_forward", "deployed_model", "decision_threshold",
-                    "test_metrics", "channel_fallback", "feature_importance", "top_features"]:
+                    "test_metrics", "channel_fallback", "platform_history", "feature_importance", "top_features"]:
             assert key in s, key
         dep = s["deployed_model"]
         ci = s["bootstrap"]["results"][dep]
@@ -698,9 +698,13 @@ class TestPredictor:
         assert X["channel_rel_views"].iloc[0] == 0.0
         assert X["channel_avg_engagement"].iloc[0] == pytest.approx(predictor.fallback_engagement)
 
-    def test_channel_views_relative_to_saved_platform_level(self, predictor, small_run):
-        level = small_run["summary"]["channel_fallback"]["platform_log_views_level"]
-        assert predictor.platform_level == pytest.approx(level)
+    def test_undated_channel_views_use_the_saved_history_level(self, predictor, small_run):
+        level = small_run["summary"]["channel_fallback"]["history_log_views_level"]
+        assert predictor.history_level == pytest.approx(level)
+        # = the mean level the latest month's channel histories were measured against
+        test = small_run["df_test"]
+        last = test[test["trending_cohort"] == test["trending_cohort"].max()]
+        assert level == pytest.approx(last["channel_ref_level"].mean(), abs=1e-5)
         X = predictor._encode_input(SAMPLE)
         assert X["channel_rel_views"].iloc[0] == pytest.approx(np.log1p(2_500_000) - level)
 
@@ -722,6 +726,101 @@ class TestPredictor:
         from src.predict import ViralPredictor
         with pytest.raises(FileNotFoundError):
             ViralPredictor(model_path=tmp_path / "nope.pkl")
+
+
+def _requests_from_pipeline(run, test_rows):
+    """
+    The API request a caller would send for each test video: its own facts plus
+    ALL of its channel's videos, later ones included (the server must ignore
+    those that were not known yet at publish time).
+    """
+    df = run["df"]
+    by_channel = {c: g for c, g in df.groupby("channel_title")}
+    requests = []
+    for r in test_rows.itertuples():
+        past = by_channel[r.channel_title]
+        days = pd.to_datetime(past["trending_date"], format="%y.%d.%m").dt.strftime("%Y-%m-%d")
+        requests.append({
+            "category": r.category, "tag_count": int(r.tag_count),
+            "publish_time": r.publish_time.isoformat(),
+            "has_no_comments": bool(r.has_no_comments), "has_no_ratings": bool(r.has_no_ratings),
+            "channel_videos": [
+                {"trending_date": d, "views": int(v), "likes": int(l), "comment_count": int(c)}
+                for d, v, l, c in zip(days, past["views"], past["likes"], past["comment_count"])],
+        })
+    return requests
+
+
+def _assert_parity(run, predictor):
+    """Same video through training and through the predictor: same features, same probability."""
+    from src.models import apply_logit_shift
+    test = run["df_test"]
+    requests = _requests_from_pipeline(run, test)
+    X_api = pd.concat([predictor._encode_input(q) for q in requests], ignore_index=True)
+    pd.testing.assert_frame_equal(X_api, run["X_test"].reset_index(drop=True),
+                                  check_dtype=False, rtol=0, atol=1e-9)
+    # both branches must be exercised, or the comparison proves little
+    has_history = (test["channel_trending_count"] > 0).to_numpy()
+    assert has_history.sum() > 50 and (~has_history).sum() > 50
+
+    api = np.array([r["viral_probability"] for r in predictor.predict_batch(requests)])
+    raw = run["results"][run["selected"]]["proba"]
+    np.testing.assert_allclose(api, apply_logit_shift(raw, predictor.logit_shift), atol=1e-4)
+    # the API applies the latest month's calibration shift, so for that month's
+    # videos its answer is the pipeline's deployed answer
+    last = (test["trending_cohort"] == test["trending_cohort"].max()).to_numpy()
+    np.testing.assert_allclose(api[last], run["proba_deployed"][last], atol=2e-4)
+
+
+class TestTrainingServingParity:
+    """The API must compute the channel features exactly as training does."""
+
+    def test_every_test_video_matches_the_pipeline(self, small_run, predictor):
+        _assert_parity(small_run, predictor)
+
+    def test_http_request_matches_the_pipeline(self, small_run, client, predictor):
+        from src.models import apply_logit_shift
+        test = small_run["df_test"]
+        i = int(test["channel_trending_count"].to_numpy().argmax())
+        r = client.post("/predict", json=_requests_from_pipeline(small_run, test.iloc[[i]])[0])
+        assert r.status_code == 200
+        raw = small_run["results"][small_run["selected"]]["proba"][i]
+        assert r.json()["viral_probability"] == pytest.approx(
+            apply_logit_shift(raw, predictor.logit_shift), abs=1e-4)
+
+    def test_past_views_are_compared_with_their_own_time(self):
+        """Hand case: the platform level doubles in log terms; each video uses its own day's level."""
+        from src.features import channel_features_at_publish
+        history = {"first_day": "2018-01-02", "log_views_level": [None, 5.0, 9.0],
+                   "avg_engagement": [None, 0.1, 0.2]}
+        video = lambda day, views: {"trending_date": day, "views": views, "likes": 10, "comment_count": 5}
+        out = channel_features_at_publish(
+            [video("2018-01-01", 100),     # known 01-02: no earlier data -> relative 0, as in training
+             video("2018-01-02", 999),     # known 01-03: level 5
+             video("2018-01-20", 999),     # known 01-21: after the data -> last level 9
+             video("2018-03-10", 999)],    # known 03-11 00:00, not strictly before publishing -> ignored
+            "2018-03-11T00:00:00Z", history)
+        log1000 = np.log(1000)
+        assert out["channel_trending_count"] == 3
+        assert out["channel_trending_60d"] == 1                    # window starts 01-10
+        assert out["channel_rel_views"] == pytest.approx((0 + (log1000 - 5) + (log1000 - 9)) / 3)
+        assert out["channel_avg_engagement"] == pytest.approx((15 / 101 + 15 / 1000 + 15 / 1000) / 3)
+        new = channel_features_at_publish([], "2018-01-02T12:00:00Z", history)
+        assert new == {"channel_trending_count": 0, "channel_trending_60d": 0,
+                       "channel_rel_views": 0.0, "channel_avg_engagement": 0.1}
+
+    def test_publish_time_is_converted_to_utc(self, predictor):
+        X = predictor._encode_input({"category": "Music", "publish_time": "2018-05-06T22:30:00-03:00"})
+        assert X["publish_hour"].iloc[0] == 1 and X["publish_weekday"].iloc[0] == 0    # Monday 01:30 UTC
+
+    def test_contradictory_or_incomplete_history_rejected(self, client):
+        video = {"trending_date": "2018-05-01", "views": 1000, "likes": 10, "comment_count": 1}
+        ok = {"publish_time": "2018-05-06T12:00:00Z", "channel_videos": [video]}
+        assert client.post("/predict", json=ok).status_code == 200
+        assert client.post("/predict", json={"channel_videos": [video]}).status_code == 422       # no publish_time
+        assert client.post("/predict", json={**ok, "channel_trending_count": 3}).status_code == 422
+        assert client.post("/predict", json={**ok, "channel_avg_views": 5}).status_code == 422
+        assert client.post("/predict", json={**ok, "channel_videos": [{**video, "views": -1}]}).status_code == 422
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -895,6 +994,33 @@ class TestRealData:
         wf = s["walk_forward"]["pooled"]
         assert wf["brier_shifted"] < wf["brier"]
 
+    def test_api_matches_the_pipeline_on_every_real_test_video(self, real_run, tmp_path):
+        from src.predict import ViralPredictor
+        from src.train import save_artifacts
+        paths = dict(model_path=tmp_path / "m.pkl", le_path=tmp_path / "le.pkl",
+                     shap_path=tmp_path / "s.csv", summary_path=tmp_path / "s.json")
+        save_artifacts(real_run, verbose=False, **paths)
+        paths.pop("shap_path")
+        _assert_parity(real_run, ViralPredictor(**paths))
+
+    def test_undated_history_keeps_the_probability_level(self, real_run):
+        """The approximate path (typical views, no dates) must not drift far from the pipeline."""
+        from src.models import apply_logit_shift
+        s, test = real_run["summary"], real_run["df_test"]
+        df, X = real_run["df"], real_run["X_test"].copy()
+        obs = pd.to_datetime(df["trending_date"], format="%y.%d.%m").dt.tz_localize("UTC") + pd.Timedelta(days=1)
+        groups = df.groupby("channel_title").groups
+        rel = []
+        for r in test.itertuples():
+            idx = groups[r.channel_title]
+            known = df.loc[idx, "views"][obs.loc[idx] < r.publish_time]
+            rel.append(np.log1p(known.median()) - s["channel_fallback"]["history_log_views_level"]
+                       if len(known) else 0.0)
+        X["channel_rel_views"] = rel
+        model = real_run["results"][real_run["selected"]]["model"]
+        p = apply_logit_shift(model.predict_proba(X)[:, 1], s["prior_shift"]["api_logit_shift"])
+        assert abs(p.mean() - test["viral"].mean()) < 0.05          # was 0.120 vs 0.251 before the fix
+
     def test_committed_artifacts_match_a_fresh_run(self, real_run):
         """Fails if models/ or data/pipeline_summary.json are stale: re-run src/train.py."""
         import pickle
@@ -907,6 +1033,7 @@ class TestRealData:
         assert saved["models"] == fresh["models"]
         assert saved["decision_threshold"] == fresh["decision_threshold"]
         assert saved["channel_fallback"] == json.loads(json.dumps(fresh["channel_fallback"]))
+        assert saved["platform_history"] == json.loads(json.dumps(fresh["platform_history"]))
         assert saved["deployed_model"] == fresh["deployed_model"]
         with open(MODEL_PATH, "rb") as f:
             model = pickle.load(f)

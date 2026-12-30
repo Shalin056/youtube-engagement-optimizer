@@ -15,9 +15,14 @@ Endpoints:
 
 is_weekend, is_peak_hour and is_power_creator are NOT request fields: they are
 derived from publish_weekday, publish_hour and channel_trending_60d.
+
+Channel history: send `publish_time` + `channel_videos` (dated videos) to get the
+same channel features as training. The channel_* summary fields still work but are
+an approximation, because one typical value has no dates.
 """
 
 import sys
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -37,7 +42,7 @@ app = FastAPI(
         "information known before publishing. "
         "Metrics for the current model are served at /model/info."
     ),
-    version="2.0.0",
+    version="2.1.0",
 )
 
 _predictor: Optional[ViralPredictor] = None
@@ -56,6 +61,15 @@ def get_predictor() -> ViralPredictor:
 
 # ── Schemas ───────────────────────────────────────────────────────────────
 
+class ChannelVideo(BaseModel):
+    """One earlier trending video of the channel, with its FIRST trending day's numbers."""
+
+    trending_date: date = Field(..., description="First day on the trending list (YYYY-MM-DD, UTC)")
+    views: int = Field(..., ge=0)
+    likes: int = Field(..., ge=0)
+    comment_count: int = Field(..., ge=0)
+
+
 class VideoFeatures(BaseModel):
     """Pre-publish information about one video."""
 
@@ -64,8 +78,17 @@ class VideoFeatures(BaseModel):
     tag_count: int = Field(default=10, ge=0, le=500, description="Number of tags")
     publish_hour: int = Field(default=15, ge=0, le=23, description="Publish hour, UTC (0-23)")
     publish_weekday: int = Field(default=2, ge=0, le=6, description="0 = Monday ... 6 = Sunday")
+    publish_time: Optional[datetime] = Field(
+        default=None,
+        description="Exact publish time (UTC if no offset). Replaces publish_hour and "
+                    "publish_weekday. Required with channel_videos.")
     has_no_comments: bool = Field(default=False, description="Comments will be disabled")
     has_no_ratings: bool = Field(default=False, description="Ratings will be disabled")
+    channel_videos: Optional[list[ChannelVideo]] = Field(
+        default=None, max_length=1000,
+        description="Recommended: the channel's earlier trending videos (empty list = new channel). "
+                    "Channel features are then computed exactly as in training; videos not yet known "
+                    "at publish_time are ignored. Don't combine with the channel_* fields below.")
     channel_trending_count: int = Field(
         default=0, ge=0,
         description="How many of the channel's earlier videos trended (0 = new channel)")
@@ -75,8 +98,9 @@ class VideoFeatures(BaseModel):
                     "channel_trending_count). 5 or more = power creator.")
     channel_avg_views: Optional[float] = Field(
         default=None, ge=0,
-        description="Typical (median) views of those earlier videos. The model compares it with "
-                    "the platform's recent level on a log scale. Ignored when "
+        description="Typical (median) first-day views of those earlier videos. Approximation: "
+                    "it has no dates, so it is compared with the average level channel "
+                    "histories were measured against. Ignored when "
                     "channel_trending_count is 0 (treated as platform level, as in training).")
     channel_avg_engagement: Optional[float] = Field(
         default=None, ge=0.0, le=1.0,

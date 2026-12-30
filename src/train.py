@@ -65,6 +65,7 @@ from src.models import MeanEnsemble, apply_logit_shift, prior_shift_delta
 from src.features import (
     engineer_features, build_nlp_features, add_channel_history_features,
     add_cohort_target, trending_cohort, time_split, get_feature_matrix, platform_view_level,
+    platform_history,
 )
 
 SHAP_SAMPLE, SHAP_BACKGROUND = 300, 50
@@ -484,6 +485,12 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
     log(shap_df.head(5).to_string(index=False))
     total = float(shap_df["shap_importance"].sum()) or 1.0
 
+    # What undated channel histories are compared with in the API: the mean level the
+    # most recent month's videos had their channel history measured against.
+    last_month = df_test.loc[df_test["trending_cohort"] == test_cut.index.max(), "channel_ref_level"]
+    platform_level = platform_view_level(df)
+    history_level = float(last_month.mean()) if last_month.notna().any() else platform_level
+
     summary = {
         "protocol": "v7 (pre-registered; handbook sections 9b and 9c)",
         "dataset": {
@@ -544,14 +551,17 @@ def run_pipeline(verbose: bool = True, raw: pd.DataFrame = None, source: str = N
         "decision_threshold_method": "maximises F1 on out-of-fold TimeSeriesSplit predictions (folds 2-5, training period only)",
         "test_metrics": {"default_0.50": at_default, "tuned": at_tuned},
         "channel_fallback": {
-            # API: channel_rel_views = log1p(typical channel first-day views) - platform_log_views_level;
-            # a channel with no history gets 0, exactly as in training.
-            "platform_log_views_level": round(platform_view_level(df), 6),
+            # API, only when the channel's videos are sent without dates (channel_avg_views):
+            # channel_rel_views = log1p(typical first-day views) - history_log_views_level.
+            # With dated channel_videos the API uses platform_history, exactly as in training.
+            "history_log_views_level":  round(history_level, 6),
+            "platform_log_views_level": round(platform_level, 6),   # latest level (reference only)
             "level_window_days":        CHANNEL_REL_WINDOW_DAYS,
             "count_window_days":        CHANNEL_COUNT_WINDOW_DAYS,
             "avg_views":      float(df["views"].mean()),
             "avg_engagement": float(df["engagement_rate"].mean()),
         },
+        "platform_history": platform_history(df),
         "feature_importance": {r.feature: round(float(r.shap_importance) / total, 4)
                                for r in shap_df.itertuples()},
         "feature_importance_method": "share of mean |SHAP| (probability scale, permutation explainer, "

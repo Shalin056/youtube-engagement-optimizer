@@ -12,9 +12,8 @@
 > present. Every number here was taken from the code, git history, `data/pipeline_summary.json`,
 > executed notebook outputs or the SQL run — not from memory.
 >
-> **Last updated:** 2026-12-08 (end of Session 5, protocol v7) · **Latest commit on `main`:** `2061069`
-> (merge of pull request #2). Session 5 is committed on branch `protocol-v7-calibration` (`0b236ce`),
-> pushed to GitHub and waiting for the user's pull request.
+> **Last updated:** 2026-12-29 (end of Session 6: API / training parity) · **Latest commit on `main`:**
+> `b12c98a` (merge of pull request #3, Session 5; CI green). Session 6 is committed on branch `protocol-v7-calibration`, not pushed yet.
 
 ---
 
@@ -57,7 +56,7 @@ Around the model, the project includes:
 - **Explainability** with SHAP
 - **A REST API** (FastAPI) that serves live predictions
 - **A SQL metrics suite** on a SQLite database, and a **Tableau dashboard** (with a rebuilt `.hyper` extract), both built from one shared descriptive table
-- **An automated test suite** (pytest, 86 tests: hermetic synthetic-data tests + real-data regression checks) run by **GitHub Actions CI**
+- **An automated test suite** (pytest, 93 tests: hermetic synthetic-data tests + real-data regression checks) run by **GitHub Actions CI**
 - **A replication** of the frozen protocol on five other countries (`src/replicate.py`): Canada and Great Britain (v6 verdict, reused for the v7 calibration verdict), then **Germany, France and India, never loaded before the final check**
 - **Calibrated probabilities** (v7): each month's scores are shifted so they average the label's 25% rate
 
@@ -100,14 +99,14 @@ history, posting time, tags) and backs each answer with a statistical test.
 | Gain over baseline | Category-only: AUC 0.613 / AP 0.301 → **+0.105 AUC (CI +0.067 to +0.146), +0.212 AP (CI +0.167 to +0.261)** |
 | **Replication (verdict)** | Same frozen code, nothing re-tuned: **Canada AUC 0.871**, **Great Britain 0.749**; fresh final check: **Germany 0.915**, **France 0.888**, **India 0.914** — all five beat their baselines with gain CIs far from 0; calibration shift better on Brier in all five |
 | Known gaps | **Newcomers under-predicted in 5 of 6 countries** (raw: US and France by ~0.11, Canada / Germany / India ~0.03, GB none); the shift fixes the level but widens this gap (US 0.15 vs 0.32 after the shift). Earlier "US-specific" conclusion withdrawn (I-66) |
-| Test suite | ✅ **86 / 86 passing** (≈ 2.5 min incl. the real-data run): hermetic synthetic suite + `TestRealData` (7) |
+| Test suite | ✅ **93 / 93 passing**: hermetic synthetic suite (84, incl. `TestTrainingServingParity`) + `TestRealData` (9) |
 | CI | ✅ `.github/workflows/tests.yml` (GitHub Actions, Python 3.12) — **green on GitHub**: branch push, pull-request and merged-`main` (`a12b2b9`) runs all succeeded |
 | Notebooks 01–05 | ✅ All five executed on the v7 code (0 errors); new **notebook 05** (growth while trending, daily rows); notebook 02 gained a text-feature section, notebook 04 the calibration shift; summaries 02, 04, 05 written from the outputs |
-| FastAPI service / `ViralPredictor` | ✅ Loads any pickled model; `channel_trending_60d` field; SHAP importance from the summary; **applies the saved monthly shift** (δ = −0.406); `/model/info` shows the calibration |
+| FastAPI service / `ViralPredictor` | ✅ **Channel features identical to training** when `channel_videos` + `publish_time` are sent (Session 6, I-67). Loads any pickled model; `channel_trending_60d` field; SHAP importance from the summary; **applies the saved monthly shift** (δ = −0.406); `/model/info` shows the calibration |
 | SQL / Tableau | ✅ DB, CSVs and `.hyper` rebuilt on first-day stats; all 11 queries run; footer updated |
-| README / Tableau guide | ✅ README updated to v7 (calibration table, text and growth findings, 86 tests); Tableau footer unchanged (AUC/AP did not change) |
+| README / Tableau guide | ✅ README updated to v7 (calibration table, text and growth findings, 93 tests) and the Session 6 API section; Tableau footer unchanged (AUC/AP did not change) |
 | Quality rating | **9 / 10** (unchanged number, firmer evidence — section 15) |
-| Git | Sessions 1–4 on GitHub `main` (pull requests #1 and #2, merged by the user; `main` at `2061069`). Session 5 on branch `protocol-v7-calibration` (`0b236ce` + this note), pushed; pull request to be opened and merged by the user |
+| Git | Sessions 1–5 on GitHub `main` (pull requests #1–#3, merged by the user; `main` at `b12c98a`, CI green). Session 6 (with `EXPLANATION.md`) is committed on branch `protocol-v7-calibration`, not pushed yet |
 
 ---
 
@@ -160,6 +159,7 @@ youtube_engagement/
 │
 ├── YouTube_Engagement_Viral_Prediction_Handbook.md  ← this file
 ├── README.md                    ← public-facing summary
+├── EXPLANATION.md               ← personal study guide (Session 6)
 ├── requirements.txt             ← dependencies (section 3)
 ├── data_loader.py               ← Kaggle downloader (download_kaggle, --kaggle [CA GB]) + loader (load_kaggle_dataset) + synthetic generator
 ├── .gitignore                   ← caches, checkpoints, hyperd.log, data/*.db, CA/GB CSVs, pytest cache, atomic-write temp files
@@ -187,7 +187,7 @@ youtube_engagement/
 │   └── 05_trending_growth.ipynb ← daily rows: growth while trending, first- vs last-day labels (descriptive)
 │
 ├── tests/
-│   └── test_pipeline.py         ← 86 tests (section 13)
+│   └── test_pipeline.py         ← 93 tests (section 13)
 │
 ├── models/
 │   ├── viral_model.pkl          ← the selected model, pickled (v6: the mean ensemble)
@@ -457,7 +457,7 @@ python data_loader.py --kaggle ──► data/USvideos.csv + US_category_id.json
   Descriptive branch: src/bi.py build_bi_table() ──► sql/build_database.py (SQLite)
                                                   └► tableau/build_hyper_extract.py (CSVs + .hyper)
   Replication: src/replicate.py ──► the same run_pipeline on CAvideos.csv / GBvideos.csv ──► data/replication_<R>.json
-  Gate: tests/test_pipeline.py (86 tests), run by GitHub Actions on every push
+  Gate: tests/test_pipeline.py (93 tests), run by GitHub Actions on every push
 ```
 
 ---
@@ -869,7 +869,7 @@ comparable with the causal 60-day A/B above.)
 
 ## 12 · API Reference (`api/server.py`, `src/predict.py`)
 
-Start with `uvicorn api.server:app --reload --port 8000`; Swagger docs at `/docs`. Version 2.0.0.
+Start with `uvicorn api.server:app --reload --port 8000`; Swagger docs at `/docs`. Version 2.1.0.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -878,7 +878,9 @@ Start with `uvicorn api.server:app --reload --port 8000`; Swagger docs at `/docs
 | POST | `/predict` | Score one video |
 | POST | `/predict/batch` | Score 1–100 videos (one vectorized model call) |
 
-**Request fields** (all optional): `category` (default Entertainment; must be one of the 16
+**Request fields** (all optional): `publish_time` (ISO, UTC if no offset; replaces hour and weekday) ·
+`channel_videos` (up to 1,000 objects with `trending_date`, `views`, `likes`, `comment_count`, all from each
+video's first trending day; needs `publish_time`; can't be combined with the `channel_*` summary fields — else 422) · `category` (default Entertainment; must be one of the 16
 categories the model knows — else **422**) · `tag_count` 0–500 (10) · `publish_hour` 0–23 (15) ·
 `publish_weekday` 0–6 (2) · `has_no_comments` bool · `has_no_ratings` bool ·
 `channel_trending_count` ≥ 0 (0) · `channel_trending_60d` ≥ 0 (optional; defaults to
@@ -886,12 +888,17 @@ categories the model knows — else **422**) · `tag_count` 0–500 (10) · `pub
 `channel_avg_engagement` 0–1 (optional).
 
 **Derived by the server:** `is_weekend`, `is_peak_hour`, `is_power_creator` (from
-`channel_trending_60d` ≥ 5), and `channel_rel_views = log1p(channel_avg_views) − platform_log_views_level`,
-where the level (13.791 ≈ 0.98M first-day views, the mean log views of the last 14 days of data) is
-saved in the summary. `channel_avg_views` should therefore be the channel's **typical (median)
-first-day** views. If `channel_trending_count` is 0 (or the views are omitted),
-`channel_rel_views = 0` and engagement uses the platform mean (0.0459) — the same rules as in
-training. The model is loaded from `models/viral_model.pkl` (any pickled sklearn-style classifier).
+`channel_trending_60d` ≥ 5), and the channel features, in one of two ways:
+- **Exact (`channel_videos` + `publish_time`):** `features.channel_features_at_publish` applies the training
+  rules: only videos whose first trending day ended before `publish_time`; each one's log views minus the
+  platform level of **its own** time; the count over the last 60 days. The daily levels (214 days) are saved
+  by training in the summary as `platform_history`. After the data ends, the last level is used.
+- **Approximate (summary fields, no dates):** `channel_rel_views = log1p(channel_avg_views) −
+  history_log_views_level` (12.598 ≈ 0.30M first-day views: the mean level the latest month's channel
+  histories were measured against). Send the channel's **typical (median) first-day** views.
+
+A new channel (empty `channel_videos`, or `channel_trending_count` 0) gets `channel_rel_views = 0`. Its
+engagement is the platform mean known at `publish_time`, or the overall mean (0.0459) without one. training. The model is loaded from `models/viral_model.pkl` (any pickled sklearn-style classifier).
 **Calibration:** the predictor adds the saved `prior_shift.api_logit_shift` (−0.406, the most recent
 test month's δ) to the model's log-odds when `prior_shift.applied` is true — the same
 `apply_logit_shift` used in training (`src/models.py`).
@@ -903,16 +910,16 @@ of its month's trending videos").
 **Likelihood tiers (lift = probability ÷ training viral rate 0.25):** Very High ≥ 2.0 ·
 High ≥ 1.5 · Moderate ≥ 1.0 · Low ≥ 0.5 · Very Low < 0.5.
 
-**Verified (Session 5 model, mean ensemble + shift):** Music, 20 tags, 15:00 Wednesday, 8 trending
-videos, engagement 0.05, typical first-day views 10M → probability **0.726**, lift 2.9×,
-"Very High"; typical views 1M (≈ platform level) → 0.167, "Low"; same video from a new channel
-→ 0.160, "Low". (Session 4, no shift: 0.799 / 0.232 / 0.223.)
+**Verified (Session 6):** "Nintendo Labo" (videogamedunkey, 2018-05-06) with its channel's dated videos →
+**0.748**, "Very High" (pipeline 0.756; the only difference is the June instead of the May calibration
+shift; before Session 6 the API gave 0.351). Undated example (Music, 20 tags, 15:00 Wednesday, 8 trending
+videos, engagement 0.05): typical views 10M → 0.775, 1M → 0.430, 300K → 0.167; new channel → 0.160.
 
 **Errors:** bad input → 422; model files missing → 503.
 
 ---
 
-## 13 · Test Suite (`tests/test_pipeline.py`, 86 tests: ≈ 40 s synthetic + ≈ 90 s real data)
+## 13 · Test Suite (`tests/test_pipeline.py`, 93 tests)
 
 Hermetic core: a session fixture trains a small model (4,000 synthetic rows) and saves it to a
 temp folder; predictor and API tests use that, so nothing depends on or overwrites `models/` or
@@ -928,11 +935,12 @@ CI: `.github/workflows/tests.yml` runs everything on every push / pull request.
 | `TestSplitAndTarget` | 6 | split strictly chronological and disjoint, bad `test_size` rejected, **cohort labels computed within each split**, **small cohorts merged into the nearest month**, **cohort target removes a level drift** (equal viral rates despite a 5× view shift), explicit threshold reused by `add_target` |
 | `TestTraining` | 16 | all models beat random, CV folds are forward-chaining, `tune_threshold` correctness, LR pipeline has one-hot prep, **4 candidates and the selection rule** (selected = best CV AP), **warm-up fold excluded** from means and OOF, **ensemble = mean of members and survives pickling**, **walk-forward trains only on earlier months**, summary schema (CIs contain the AUC and AP, SHAP shares sum to 1) + JSON-serializable, **paired bootstrap** sanity for AUC and AP, calibration summary on a hand case, **monthly prior shift** (each month's mean = 0.25, direction of δ, ranking within a month unchanged), **shift applied consistently** (threshold, API δ = last month's), **threshold metrics computed on the deployed probabilities**, replication needs the region file, saved summary matches the run |
 | `TestPredictor` | 12 | output keys/ranges, uses saved threshold, **applies the saved shift**, derived flags, **power creator from the 60-day count** (default and > total rejected), **SHAP importance and model name from the summary**, new-channel fallback, relative views use the saved platform level, unknown category rejected, batch = single, Music > Travel, missing model raises |
+| `TestTrainingServingParity` | 5 | **every test video gives identical features (1e-9) and the same probability through the pipeline and the predictor** (requests include later videos, which must be ignored), the same over HTTP, a hand case for each video's own-time level, publish time converted to UTC, contradictory or incomplete history rejected |
 | `TestAPI` | 6 | health, predict, defaults, 422 validation (hour 24, count −1, 60d −1, 60d > count, bad category), batch (incl. empty and 101 rejected), `/model/info` (model name, AP/AUC, features = SHAP keys) |
 | `TestSQL` | 1 | builds a SQLite DB and runs **every** query in `metrics.sql`; all return rows |
 | `TestTableau` | 1 | fact-table columns and the 4 summary tables |
 | `TestConfig` | 5 | unique features, `publish_month` not a feature, settings valid (**v6: AP selection, first-day stats, `.pkl` model path**), raw `channel_avg_views` not a model feature, **v7 decisions** (text not adopted, shift applied, feature lists disjoint) |
-| `TestRealData` | 7 | loader → 6,351 unique videos, 16 categories, first-day stats (`stats_date` = `trending_date`, final ≥ first views for > 99%); viral rate 0.24–0.26 per split and 0.22–0.28 in every cohort; selected model CV AP ≥ 0.57, test AP ≥ 0.46, AUC ≥ 0.69 and **both gain CIs (AUC, AP) exclude 0**; **walk-forward beats the baseline every month**, pooled AUC ≥ 0.70; Brier beats the constant and mean prediction within 0.08; **the shift improves Brier** (test and walk-forward) and centres the mean within 0.01; **committed model + summary match a fresh run** (skipped if library versions differ) |
+| `TestRealData` | 9 | **the same parity check on all 1,270 US test videos**; undated history keeps the mean probability within 0.05 of the actual rate; loader → 6,351 unique videos, 16 categories, first-day stats (`stats_date` = `trending_date`, final ≥ first views for > 99%); viral rate 0.24–0.26 per split and 0.22–0.28 in every cohort; selected model CV AP ≥ 0.57, test AP ≥ 0.46, AUC ≥ 0.69 and **both gain CIs (AUC, AP) exclude 0**; **walk-forward beats the baseline every month**, pooled AUC ≥ 0.70; Brier beats the constant and mean prediction within 0.08; **the shift improves Brier** (test and walk-forward) and centres the mean within 0.01; **committed model + summary match a fresh run** (skipped if library versions differ) |
 
 Run with `pytest tests/ -v`.
 
@@ -992,7 +1000,7 @@ evidence (a test, a CI or a measured number).
 | Methodology / leakage | 4 | 9.5 | 9.5 | **9.5** | As-of + drift-free features, first-day label, per-split cohort labels, forward CV, OOF threshold, **two pre-registered protocols** (v6, v7) applied as written, including a "don't adopt" outcome |
 | Statistical rigour | 5 | 9.5 | 9.5 | **9.5** | Paired bootstrap CIs for AUC and AP; Holm; A/B on viral rate; walk-forward; calibration judged on three countries |
 | Code quality & structure | 6 | 9 | 9 | **9** | Shift helpers shared by training and API (`src/models.py`); one feature function for text. A notebook bug (threshold on the wrong scores) slipped in and was caught by checking outputs against the summary — now tested |
-| Testing | 5 | 9.5 | 9.5 | **9.5** | 86 tests: text-feature hand cases, shift unit tests (mean, direction, ranking), deployed-probability consistency, real-data shift check |
+| Testing | 5 | 9.5 | 9.5 | **9.5** | 93 tests (86 at the end of S5; the missing API-vs-pipeline check was added in S6): text-feature hand cases, shift unit tests (mean, direction, ranking), deployed-probability consistency, real-data shift check |
 | Reproducibility | 6 | 9 | 9.5 | **9.5** | Deterministic; one command each for training, replication, notebooks. Session 5 pushed; CI on it to be confirmed once the pull request runs |
 | Documentation honesty | 5 | 9.5 | 9.5 | **9.5** | Rejected text features reported with numbers; shift's F1 cost and wider newcomer gap stated; CA/GB marked as a second look |
 | Data realism | 5 | 8.5 | 9 | **9** | Six countries, first-day stats, daily growth analysed; still trending-only and the same 7 months everywhere |
@@ -1077,6 +1085,7 @@ move just because more work was done.
 | I-64 | Notebook 04 applied the new threshold (0.290, tuned on shifted scores) to the **raw** probabilities: its classification report and confusion matrix showed viral precision 0.39 / recall 0.67 instead of the deployed 0.46 / 0.52 | 🟠 Medium | ✅ Fixed | `run_pipeline` returns `proba_deployed`; notebook cells 14 and 27 use it; test `test_threshold_metrics_use_the_deployed_probabilities` |
 | I-65 | Kaggle loader dropped the title / description text, so no real text feature was possible | 🟡 Low | ✅ Fixed | `TEXT_COLUMNS` kept from the first trending day + loader test |
 | I-66 | The v6 conclusion "the newcomer gap is US-specific" rested on two countries; the fresh countries show it in France (0.23 vs 0.34, as large as the US) and smaller in Germany and India | 🟠 Medium | ✅ Corrected | Withdrawn in README, section 2, 11, 19; O-10 raised to Medium (the v6 fallback — a causal newcomer-strength feature — now has evidence behind it) |
+| I-67 | **Training-serving skew:** training compares each past video of a channel with the platform level of its own time, but the API compared `channel_avg_views` with one level (13.791, June 2018). Live probabilities ran low: mean 0.120 vs 0.249, 50 vs 365 videos flagged, yes/no answer different for 317 of 1,270 US test videos (ranking unaffected). New channels' engagement fallback differed slightly too. No test compared the two paths | 🔴 High | ✅ Fixed | `channel_videos` + `publish_time`, computed by `channel_features_at_publish` from the saved `platform_history`: max feature difference 4e-16, 0 decisions differ at the same shift. Undated fields now use `history_log_views_level` (mean 0.233; 153 decisions still differ). Parity tests on synthetic and real data |
 
 ---
 
@@ -1312,6 +1321,28 @@ per the standing rule that no resume content goes into this file.
 
 **Rating:** **9/10** (section 15).
 
+### Session 6: 2026-12-29 (study guide, then API / training parity)
+**6.1 Request: a personal study guide.** Read the whole project and wrote `EXPLANATION.md`. Tracing one
+real video through both paths gave 0.756 in the pipeline and 0.351 in the API → found I-67.
+
+**6.2 Request: "Align the API's channel feature with training and add a parity test".** Work, in order:
+1. **Checked first:** all US stats become known at a midnight, so one saved level per day is exact.
+   For undated requests, the level histories were measured against (12.598) beat the old level (13.791).
+2. `src/features.py`: `_level_before` (shared by training and serving), `platform_history`,
+   `channel_features_at_publish`, descriptive column `channel_ref_level`.
+3. `src/train.py`: summary gains `platform_history` and `channel_fallback.history_log_views_level`.
+   `src/replicate.py` drops the history (only the US model is served).
+4. `src/predict.py` / `api/server.py` (2.1.0): `channel_videos`, `publish_time`; contradictory input → 422.
+5. Retrained with `src/train.py`: model file byte-identical, all metrics unchanged; the artifacts now
+   record numpy 2.3.5.
+6. **Tests 86 → 93.** Sanity check: putting the single old level back changes `channel_rel_views` for
+   all 1,076 test videos with history, so the parity test catches it.
+
+Result: with dated history the API equals the pipeline apart from the calibration shift (the API uses the
+latest month's shift; each month's own shift changes 18 of 1,270 decisions, see L-5).
+
+**Rating:** **9/10**, unchanged: a real serving bug was fixed, but the newcomer gap remains.
+
 ---
 
 ## 18 · Open Items / Next Steps
@@ -1320,7 +1351,6 @@ per the standing rule that no resume content goes into this file.
 |---|---|---|---|
 | O-10 | **Newcomer gap** — under-predicted in 5 of 6 countries, widened by the shift: pre-register and test a causal newcomer-strength feature (the v6 fallback) or a separate shift for new channels; judge on countries not yet used (the archive also has JP, KR, MX, RU) | download approval for a fresh judge | **Medium** |
 | O-17 | Text features: +0.009 / +0.010 CV AP in Germany / France (would pass the US rule), +0.003 in the US and India — a new pre-registered test pooled across countries could settle it | — | Low |
-| O-16 | Open and merge the Session 5 pull request (branch `protocol-v7-calibration`, pushed); check that CI passes on v7 | user (GitHub) | Medium |
 | O-6 | Dockerfile for the API | — | Low |
 | O-8 | Consider Git LFS (or a download-on-demand only policy) for `data/USvideos.csv` if the repo grows | — | Low |
 | O-3 | Publish the dashboard to Tableau Public and link it in the README | user's Tableau account | Nice-to-have |
@@ -1330,6 +1360,7 @@ O-5 (CI workflow added). Closed in Session 4: O-9 (Canada and Great Britain repl
 O-11 (RF vs XGBoost resolved by the pre-registered protocol), O-12 (CI green on GitHub).
 Closed in Session 5: O-4 (text features built and tested; not adopted by rule), O-13 (monthly prior
 shift adopted), O-14 (notebook 05), O-15 (fresh-country check: Germany, France, India).
+Closed since: O-16 (pull request #3 merged 2026-12-09, CI green).
 
 ---
 
@@ -1345,7 +1376,7 @@ shift adopted), O-14 (notebook 05), O-15 (fresh-country check: Germany, France, 
 | L-6 | **Newcomer gap:** videos from channels with no history are under-predicted in 5 of 6 countries — raw by ≈ 0.11 in the US (0.21 vs 0.32) and France (0.23 vs 0.34), ≈ 0.03 in Canada, Germany and India, not in Great Britain — and the calibration shift widens it (US 0.15, France 0.12). |
 | L-7 | Model development on the US (Nov 2017 – Jun 2018; test set 1,270 videos, AUC CI ≈ ±0.03); replicated on five other countries over the same months. Other years untested. |
 | L-9 | The US test set was inspected many times; its numbers are optimistic (the replication is the independent check). Canada and Great Britain have now been used twice (v6 verdict, v7 calibration verdict); Germany, France and India once (final check). |
-| L-10 | The API's `channel_avg_views` → `channel_rel_views` conversion uses one log of the typical views, while training averages per-video logs; pass the median (not the mean) of the channel's past views. |
+| L-10 | **Undated channel history is approximate.** `channel_avg_views` has no dates, so 12% of US test decisions differ from the pipeline (153 of 1,270). Send `channel_videos` for exact features. |
 | L-8 | Publish-hour effect may partly reflect *which channels* post at which hours, not timing itself. |
 
 The synthetic-data limitation (old L-1) is resolved: the project now runs on the real data.
@@ -1406,6 +1437,9 @@ The synthetic-data limitation (old L-1) is resolved: the project now runs on the
     after Canada and Great Britain; France showed it at full size. Absence of a problem needs as much
     evidence as its presence.
 
+29. **Test training against serving on the same example.** Both paths had tests and both passed; only
+    sending one real video through both showed they disagreed.
+
 ---
 
 ## 21 · How to Run
@@ -1416,7 +1450,7 @@ python data_loader.py --kaggle                 # download the real Kaggle US fil
 python src/train.py                            # train, evaluate, save artifacts
 python data_loader.py --kaggle CA GB DE FR IN  # replication data (~201 MB archive; keeps only these)
 python src/replicate.py CA GB DE FR IN         # replication -> data/replication_<R>.json
-pytest tests/ -v                               # 86 tests (CI runs the same on push)
+pytest tests/ -v                               # 93 tests (CI runs the same on push)
 uvicorn api.server:app --reload --port 8000    # API → http://localhost:8000/docs
 python sql/build_database.py --run             # SQLite DB + every query
 python tableau/build_hyper_extract.py          # Tableau CSVs + .hyper
